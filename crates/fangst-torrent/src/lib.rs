@@ -32,6 +32,11 @@ pub enum Error {
     UnsafePath(String),
     /// The engine refused or lost the torrent.
     Engine(String),
+    /// A torrent meant to seed lacks pieces on disk.
+    Incomplete {
+        have: u64,
+        total: u64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -41,6 +46,10 @@ impl fmt::Display for Error {
             Self::InvalidTorrent(e) => write!(f, "invalid torrent: {e}"),
             Self::UnsafePath(p) => write!(f, "torrent names a file outside its folder: {p}"),
             Self::Engine(e) => write!(f, "torrent engine: {e}"),
+            Self::Incomplete { have, total } => write!(
+                f,
+                "only {have} of {total} bytes on disk pass the check; the files were moved or changed"
+            ),
         }
     }
 }
@@ -245,6 +254,54 @@ impl Engine {
     /// # Errors
     /// When the metadata is invalid or unsafe, or the engine can't open the files.
     pub async fn start_torrent(&self, torrent: &[u8], folder: &Path) -> Result<Download, Error> {
+        let download = self.add_paused(torrent, folder).await?;
+        self.session
+            .unpause(&download.handle)
+            .await
+            .map_err(|e| engine(&e))?;
+        Ok(download)
+    }
+
+    /// Starts seeding a torrent whose files should all be in `folder`, as after a restart.
+    /// Unlike [`Engine::start_torrent`] it never downloads: when a piece is missing or damaged,
+    /// for example because the files were moved or changed, the torrent is removed again.
+    ///
+    /// # Errors
+    /// [`Error::Incomplete`] when the files on disk don't hold every piece, or as for
+    /// [`Engine::start_torrent`].
+    pub async fn start_seed(&self, torrent: &[u8], folder: &Path) -> Result<Download, Error> {
+        // Checked before adding, since adding creates every missing file empty.
+        let metadata = inspect(torrent)?;
+        let on_disk: u64 = metadata
+            .files
+            .iter()
+            .filter(|file| {
+                std::fs::metadata(folder.join(&file.path)).is_ok_and(|m| m.len() == file.len)
+            })
+            .map(|file| file.len)
+            .sum();
+        if on_disk != metadata.total_bytes {
+            return Err(Error::Incomplete {
+                have: on_disk,
+                total: metadata.total_bytes,
+            });
+        }
+        let download = self.add_paused(torrent, folder).await?;
+        let have = download.kept_bytes;
+        if have != download.total_bytes {
+            let total = download.total_bytes;
+            download.stop().await;
+            return Err(Error::Incomplete { have, total });
+        }
+        self.session
+            .unpause(&download.handle)
+            .await
+            .map_err(|e| engine(&e))?;
+        Ok(download)
+    }
+
+    /// Adds a torrent paused and waits for the check of the files already on disk.
+    async fn add_paused(&self, torrent: &[u8], folder: &Path) -> Result<Download, Error> {
         let metadata = inspect(torrent)?;
         let add = || {
             self.session.add_torrent(
@@ -287,10 +344,6 @@ impl Engine {
             .await
             .map_err(|e| engine(&e))?;
         download.kept_bytes = download.handle.stats().progress_bytes;
-        self.session
-            .unpause(&download.handle)
-            .await
-            .map_err(|e| engine(&e))?;
         Ok(download)
     }
 
@@ -371,11 +424,110 @@ impl Download {
         }
     }
 
+    /// Seeds until a limit is reached, then returns which one and what was seeded; stop the
+    /// torrent afterwards. Call it once the download has finished. `before` is what earlier runs
+    /// seeded. `limits` is asked on every check, with the running total, so a limit changed
+    /// while seeding applies at once.
+    ///
+    /// # Errors
+    /// [`Error::Engine`] when the torrent stops with an error or is removed from the engine.
+    pub async fn seed(
+        &self,
+        before: Seeded,
+        mut limits: impl FnMut(Seeded) -> SeedLimits,
+    ) -> Result<(SeedStop, Seeded), Error> {
+        let started = tokio::time::Instant::now();
+        let mut uploaded = 0;
+        let mut tick = tokio::time::interval(POLL);
+        loop {
+            tick.tick().await;
+            if self.session.get(self.handle.id().into()).is_none() {
+                return Err(Error::Engine("the torrent was removed".to_owned()));
+            }
+            let stats = self.handle.stats();
+            match stats.state {
+                TorrentStatsState::Error => {
+                    return Err(Error::Engine(
+                        stats.error.unwrap_or_else(|| "unknown error".to_owned()),
+                    ));
+                }
+                // librqbit counts uploads only while live and reports 0 otherwise.
+                TorrentStatsState::Live => uploaded = uploaded.max(stats.uploaded_bytes),
+                TorrentStatsState::Initializing { .. } | TorrentStatsState::Paused => {}
+            }
+            let seeded = Seeded {
+                uploaded_bytes: before.uploaded_bytes.saturating_add(uploaded),
+                time: before.time.saturating_add(started.elapsed()),
+            };
+            if let Some(stop) = limits(seeded).reached(self.total_bytes, seeded) {
+                return Ok((stop, seeded));
+            }
+        }
+    }
+
     /// Removes the torrent from the engine, closing its files, and keeps what is on disk.
     pub async fn stop(mut self) {
         self.stopped = true;
         let _ = self.session.delete(self.handle.id().into(), false).await;
     }
+}
+
+/// When a finished torrent stops seeding: at the ratio limit or the time limit, whichever comes
+/// first. `None` means no limit of that kind; with both `None` the torrent seeds until its job is
+/// deleted. A limit of 0 stops seeding at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SeedLimits {
+    /// Bytes uploaded divided by the torrent's size.
+    pub ratio: Option<f64>,
+    /// Time spent seeding after the download finished, over every run.
+    pub time: Option<Duration>,
+}
+
+/// What a torrent has seeded so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seeded {
+    /// Bytes sent to peers, while downloading included, as every share ratio counts them.
+    pub uploaded_bytes: u64,
+    /// Time spent seeding.
+    pub time: Duration,
+}
+
+/// Which limit ended seeding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedStop {
+    Ratio,
+    Time,
+}
+
+impl SeedLimits {
+    /// Which limit, if any, a torrent of `total_bytes` that has `seeded` this much has reached.
+    /// The ratio is checked first, so a torrent that reaches both at once reports the ratio.
+    #[must_use]
+    pub fn reached(&self, total_bytes: u64, seeded: Seeded) -> Option<SeedStop> {
+        if let Some(limit) = self.ratio
+            && share_ratio(seeded.uploaded_bytes, total_bytes) >= limit
+        {
+            return Some(SeedStop::Ratio);
+        }
+        if let Some(limit) = self.time
+            && seeded.time >= limit
+        {
+            return Some(SeedStop::Time);
+        }
+        None
+    }
+}
+
+/// Bytes uploaded divided by the torrent's size. An empty torrent has nothing left to share, so its
+/// ratio is infinite and any ratio limit is reached.
+#[must_use]
+pub fn share_ratio(uploaded_bytes: u64, total_bytes: u64) -> f64 {
+    if total_bytes == 0 {
+        return f64::INFINITY;
+    }
+    #[allow(clippy::cast_precision_loss)] // Torrents stay far below 2^52 bytes, where f64 rounds.
+    let ratio = uploaded_bytes as f64 / total_bytes as f64;
+    ratio
 }
 
 /// Where a running torrent stands.
@@ -485,6 +637,84 @@ mod tests {
             parse_magnet("magnet:?dn=nothing"),
             Err(Error::InvalidMagnet(_))
         ));
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    fn seeded(uploaded_bytes: u64, secs: u64) -> Seeded {
+        Seeded {
+            uploaded_bytes,
+            time: Duration::from_secs(secs),
+        }
+    }
+
+    #[test]
+    fn seeding_stops_at_whichever_limit_comes_first() {
+        let limits = SeedLimits {
+            ratio: Some(1.5),
+            time: Some(Duration::from_hours(1)),
+        };
+        assert_eq!(limits.reached(2 * GIB, seeded(2 * GIB, 60)), None);
+        assert_eq!(
+            limits.reached(2 * GIB, seeded(3 * GIB, 60)),
+            Some(SeedStop::Ratio)
+        );
+        assert_eq!(
+            limits.reached(2 * GIB, seeded(GIB, 3600)),
+            Some(SeedStop::Time),
+            "the time limit holds when the ratio is not reached"
+        );
+        assert_eq!(
+            limits.reached(2 * GIB, seeded(3 * GIB, 3600)),
+            Some(SeedStop::Ratio),
+            "both at once report the ratio"
+        );
+    }
+
+    #[test]
+    fn seeding_without_limits_never_stops() {
+        let none = SeedLimits::default();
+        assert_eq!(none.reached(GIB, seeded(100 * GIB, 10_000_000)), None);
+        let ratio_only = SeedLimits {
+            ratio: Some(2.0),
+            time: None,
+        };
+        assert_eq!(ratio_only.reached(GIB, seeded(GIB, 10_000_000)), None);
+        let time_only = SeedLimits {
+            ratio: None,
+            time: Some(Duration::from_secs(10)),
+        };
+        assert_eq!(time_only.reached(GIB, seeded(100 * GIB, 9)), None);
+    }
+
+    #[test]
+    fn seeding_limits_of_zero_stop_at_once() {
+        let zero_ratio = SeedLimits {
+            ratio: Some(0.0),
+            time: None,
+        };
+        assert_eq!(
+            zero_ratio.reached(GIB, Seeded::default()),
+            Some(SeedStop::Ratio)
+        );
+        let zero_time = SeedLimits {
+            ratio: None,
+            time: Some(Duration::ZERO),
+        };
+        assert_eq!(
+            zero_time.reached(GIB, Seeded::default()),
+            Some(SeedStop::Time)
+        );
+    }
+
+    #[test]
+    fn seeding_an_empty_torrent_reaches_any_ratio() {
+        let limits = SeedLimits {
+            ratio: Some(5.0),
+            time: None,
+        };
+        assert_eq!(limits.reached(0, Seeded::default()), Some(SeedStop::Ratio));
+        assert!((share_ratio(GIB, 2 * GIB) - 0.5).abs() < f64::EPSILON);
     }
 
     #[test]

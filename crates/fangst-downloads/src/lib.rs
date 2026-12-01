@@ -21,12 +21,14 @@ mod categories;
 mod notify;
 mod pipeline;
 mod progress;
+mod seeding;
 mod service;
 mod torrent;
 pub use auth::{Auth, ENVIRONMENT_KEY, FIRST_USER, MIN_PASSWORD_CHARS, Secrets, User};
 pub use notify::Notifications;
 use progress::Meter;
 pub use progress::Progress;
+pub use seeding::CategorySeeding;
 pub use service::{Change, Service};
 pub use torrent::{TorrentFile, TorrentRunner, TorrentSource, TorrentStatus};
 

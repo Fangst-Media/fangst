@@ -39,6 +39,18 @@ export type CategoryChange = {
 };
 
 /**
+ * The seeding limits a category's torrents follow.
+ */
+export type CategorySeedingDto = {
+    category: string;
+    /**
+     * `false` when the category follows the daemon's defaults.
+     */
+    custom: boolean;
+    limits: SeedingLimitsDto;
+};
+
+/**
  * A message on the event stream.
  */
 export type ChangeDto = {
@@ -123,6 +135,21 @@ export type PasswordChange = {
 };
 
 /**
+ * When a finished torrent stops seeding: at whichever limit it reaches first. A limit left out
+ * or `null` is no limit of that kind; 0 stops seeding as soon as the download finishes.
+ */
+export type SeedingLimitsDto = {
+    /**
+     * Bytes uploaded divided by the torrent's size, uploads while downloading included.
+     */
+    ratio?: number | null;
+    /**
+     * Seconds spent seeding after the download finished, over every run of the daemon.
+     */
+    seed_time_secs?: number | null;
+};
+
+/**
  * A usenet server to try. Nothing is saved.
  */
 export type ServerTestRequest = {
@@ -180,6 +207,11 @@ export type TorrentStatusDto = {
      * Lowercase hex of the v1 info hash.
      */
     info_hash: string;
+    /**
+     * Whether the finished torrent is still uploading to peers, until its category's seeding
+     * limits are reached.
+     */
+    seeding: boolean;
     upload_bps: number;
     /**
      * Bytes sent to peers since the torrent started in this run.
@@ -318,6 +350,72 @@ export type CreateCategoryResponses = {
 };
 
 export type CreateCategoryResponse = CreateCategoryResponses[keyof CreateCategoryResponses];
+
+export type ResetCategorySeedingData = {
+    body?: never;
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/categories/{name}/seeding';
+};
+
+export type ResetCategorySeedingErrors = {
+    400: ApiError;
+    401: ApiError;
+};
+
+export type ResetCategorySeedingError = ResetCategorySeedingErrors[keyof ResetCategorySeedingErrors];
+
+export type ResetCategorySeedingResponses = {
+    200: CategorySeedingDto;
+};
+
+export type ResetCategorySeedingResponse = ResetCategorySeedingResponses[keyof ResetCategorySeedingResponses];
+
+export type GetCategorySeedingData = {
+    body?: never;
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/categories/{name}/seeding';
+};
+
+export type GetCategorySeedingErrors = {
+    400: ApiError;
+    401: ApiError;
+};
+
+export type GetCategorySeedingError = GetCategorySeedingErrors[keyof GetCategorySeedingErrors];
+
+export type GetCategorySeedingResponses = {
+    200: CategorySeedingDto;
+};
+
+export type GetCategorySeedingResponse = GetCategorySeedingResponses[keyof GetCategorySeedingResponses];
+
+export type SetCategorySeedingData = {
+    body: SeedingLimitsDto;
+    path: {
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/categories/{name}/seeding';
+};
+
+export type SetCategorySeedingErrors = {
+    400: ApiError;
+    401: ApiError;
+};
+
+export type SetCategorySeedingError = SetCategorySeedingErrors[keyof SetCategorySeedingErrors];
+
+export type SetCategorySeedingResponses = {
+    200: CategorySeedingDto;
+};
+
+export type SetCategorySeedingResponse = SetCategorySeedingResponses[keyof SetCategorySeedingResponses];
 
 export type EventsData = {
     body?: never;

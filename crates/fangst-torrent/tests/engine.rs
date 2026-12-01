@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fangst_bench::tracker::Tracker;
-use fangst_torrent::{Config, Download, Engine, Error};
+use fangst_torrent::{Config, Download, Engine, Error, SeedLimits, SeedStop, Seeded};
 
 const TIMEOUT: Duration = Duration::from_mins(1);
 const PIECE: u32 = 64 * 1024;
@@ -86,7 +86,7 @@ enum Seeder {
 struct Swarm {
     tracker: Tracker,
     _seeder: Engine,
-    _seed: Download,
+    seed: Download,
     torrent: Vec<u8>,
     /// See [`a_pieces`].
     a: std::ops::Range<usize>,
@@ -129,7 +129,7 @@ async fn swarm(seeder: Seeder) -> Swarm {
     Swarm {
         tracker,
         _seeder: engine,
-        _seed: seed,
+        seed,
         torrent,
         a,
         source,
@@ -243,6 +243,109 @@ async fn damaged_pieces_on_disk_are_downloaded_again() {
     );
     finish(download).await;
     assert_same_files(&swarm.source, out.path());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_stops_at_the_ratio_limit() {
+    let swarm = swarm(Seeder::Everything).await;
+    let total = swarm.seed.total_bytes();
+    // The time limit is far off, so only the ratio can end seeding.
+    let limits = SeedLimits {
+        ratio: Some(0.5),
+        time: Some(TIMEOUT * 10),
+    };
+    let mut checks = 0;
+    let seeding = swarm.seed.seed(Seeded::default(), |_| {
+        checks += 1;
+        limits
+    });
+    let out = tempfile::tempdir().unwrap();
+    let leecher = Engine::start(config()).await.unwrap();
+    let download = leecher
+        .start_torrent(&swarm.torrent, out.path())
+        .await
+        .unwrap();
+
+    let (stop, seeded) = tokio::time::timeout(TIMEOUT, seeding)
+        .await
+        .expect("the ratio was reached in time")
+        .unwrap();
+    assert_eq!(stop, SeedStop::Ratio);
+    assert!(
+        seeded.uploaded_bytes >= total / 2,
+        "stopped after {} of {total} bytes",
+        seeded.uploaded_bytes
+    );
+    assert!(seeded.time < TIMEOUT * 10);
+    assert!(checks > 0, "the limits are asked for on every check");
+    drop(download);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_stops_at_the_time_limit_when_the_ratio_is_not_reached() {
+    // No leecher ever joins, so nothing is uploaded and the ratio stays at 0.
+    let swarm = swarm(Seeder::Everything).await;
+    let limits = SeedLimits {
+        ratio: Some(1.0),
+        time: Some(Duration::from_secs(1)),
+    };
+    // An earlier run already seeded for 600 ms of the second.
+    let before = Seeded {
+        uploaded_bytes: 0,
+        time: Duration::from_millis(600),
+    };
+    let started = std::time::Instant::now();
+    let (stop, seeded) = tokio::time::timeout(TIMEOUT, swarm.seed.seed(before, |_| limits))
+        .await
+        .expect("the time limit was reached in time")
+        .unwrap();
+    assert_eq!(stop, SeedStop::Time);
+    assert_eq!(seeded.uploaded_bytes, 0);
+    assert!(seeded.time >= Duration::from_secs(1));
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the time seeded before counts toward the limit"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_after_a_restart_refuses_missing_pieces() {
+    let swarm = swarm(Seeder::Everything).await;
+    let engine = Engine::start(config()).await.unwrap();
+    let complete = tempfile::tempdir().unwrap();
+    write_release(complete.path());
+    let seed = engine
+        .start_seed(&swarm.torrent, complete.path())
+        .await
+        .unwrap();
+    assert_eq!(seed.kept_bytes(), seed.total_bytes());
+    seed.stop().await;
+
+    // b.bin was moved away after the download; seeding must not fetch it again.
+    let partial = tempfile::tempdir().unwrap();
+    write_release(partial.path());
+    std::fs::remove_file(partial.path().join("b.bin")).unwrap();
+    match engine.start_seed(&swarm.torrent, partial.path()).await {
+        Err(Error::Incomplete { have, total }) => assert!(have < total),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("an incomplete folder was seeded"),
+    }
+    assert!(
+        !partial.path().join("b.bin").exists(),
+        "no empty file was created"
+    );
+
+    // A changed file of the right size fails the hash check instead.
+    let changed = tempfile::tempdir().unwrap();
+    write_release(changed.path());
+    let mut a = std::fs::read(changed.path().join("a.bin")).unwrap();
+    a[swarm.a.start + 10] ^= 0xff;
+    std::fs::write(changed.path().join("a.bin"), a).unwrap();
+    match engine.start_seed(&swarm.torrent, changed.path()).await {
+        Err(Error::Incomplete { have, total }) => assert_eq!(have, total - u64::from(PIECE)),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("a changed folder was seeded"),
+    }
 }
 
 #[tokio::test]

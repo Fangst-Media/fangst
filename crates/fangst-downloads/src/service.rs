@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fangst_core::defaults::{Defaults, Progress as ProgressSettings};
+use fangst_torrent::{Download, SeedLimits};
 use tokio::sync::{Notify, Semaphore, broadcast};
 use tokio::task::AbortHandle;
 
 use crate::notify::{self, Notifications};
+use crate::seeding::CategorySeeding;
 use crate::torrent::{TorrentRunner, TorrentSource, TorrentStatus};
 use crate::{Error, Job, Kind, Progress, Runner, Status, Store};
 
@@ -40,6 +42,7 @@ pub struct Service {
     changes: broadcast::Sender<Change>,
     notifications: Arc<Notifications>,
     progress: ProgressSettings,
+    seeding: SeedLimits,
 }
 
 impl Service {
@@ -49,6 +52,7 @@ impl Service {
     pub fn new(runner: Runner) -> Self {
         // Slow subscribers miss old changes rather than blocking the queue; they re-read state.
         let (changes, _) = broadcast::channel(256);
+        let defaults = Defaults::builtin().expect("built-in defaults parse");
         Self {
             runner,
             torrents: None,
@@ -59,10 +63,19 @@ impl Service {
             running: Arc::new(Mutex::new(HashMap::new())),
             changes,
             notifications: Arc::new(Notifications::none()),
-            progress: Defaults::builtin()
-                .expect("built-in defaults parse")
-                .progress,
+            seeding: SeedLimits {
+                ratio: defaults.torrent.seed_ratio,
+                time: defaults.torrent.seed_time(),
+            },
+            progress: defaults.progress,
         }
+    }
+
+    /// The seeding limits for torrents whose category sets none of its own.
+    #[must_use]
+    pub fn with_seeding(mut self, defaults: SeedLimits) -> Self {
+        self.seeding = defaults;
+        self
     }
 
     /// How often progress is measured, published and recorded.
@@ -203,6 +216,37 @@ impl Service {
         self.runner.store.create_category(name).await
     }
 
+    /// The seeding limits a category's torrents follow: its own, or the defaults.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for a bad name.
+    pub async fn category_seeding(&self, name: &str) -> Result<CategorySeeding, Error> {
+        Ok(match self.runner.store.category_seeding(name).await? {
+            Some(limits) => CategorySeeding {
+                custom: true,
+                limits,
+            },
+            None => CategorySeeding {
+                custom: false,
+                limits: self.seeding,
+            },
+        })
+    }
+
+    /// Gives a category its own seeding limits, creating it if needed, or with `None` puts it
+    /// back on the defaults. Torrents already seeding follow within one persist interval.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for a bad name or a negative ratio.
+    pub async fn set_category_seeding(
+        &self,
+        name: &str,
+        limits: Option<SeedLimits>,
+    ) -> Result<CategorySeeding, Error> {
+        self.runner.store.set_category_seeding(name, limits).await?;
+        self.category_seeding(name).await
+    }
+
     /// Moves a job to another category, or to none.
     ///
     /// # Errors
@@ -326,6 +370,7 @@ impl Service {
         tokio::try_join!(
             self.run_usenet(),
             self.run_torrents(),
+            self.reseed(),
             self.publish_progress(),
             disk
         )
@@ -394,6 +439,52 @@ impl Service {
         }
     }
 
+    /// Seeds again what was still seeding when the last run stopped, one torrent after another,
+    /// since each first checks its files on disk.
+    async fn reseed(&self) -> Result<(), Error> {
+        let Some(torrents) = &self.torrents else {
+            return Ok(());
+        };
+        for job in self.runner.store.unfinished_seeds().await? {
+            if let Some(download) = torrents.reseed(&job).await? {
+                self.spawn_seed(torrents, job.id, download);
+            }
+            self.changed(job.id);
+        }
+        Ok(())
+    }
+
+    /// Seeds a finished torrent in its own task, which deleting the job aborts. Seeding torrents
+    /// don't take a download slot.
+    fn spawn_seed(&self, torrents: &TorrentRunner, id: i64, download: Download) {
+        let runner = torrents.clone();
+        let service = self.clone();
+        let task = tokio::spawn(async move {
+            // A failed database write leaves the torrent to seed again after a restart.
+            let _ = runner
+                .seed(
+                    id,
+                    download,
+                    service.seeding,
+                    service.progress.persist_interval(),
+                )
+                .await;
+            let mut running = service.running.lock().expect("running lock");
+            if running
+                .get(&id)
+                .is_some_and(|h| h.id() == tokio::task::id())
+            {
+                running.remove(&id);
+            }
+            drop(running);
+            service.changed(id);
+        });
+        self.running
+            .lock()
+            .expect("running lock")
+            .insert(id, task.abort_handle());
+    }
+
     async fn run_torrents(&self) -> Result<(), Error> {
         let Some(torrents) = &self.torrents else {
             return std::future::pending().await;
@@ -423,11 +514,12 @@ impl Service {
                 .expect("running lock")
                 .insert(id, task.abort_handle());
             let service = self.clone();
+            let torrents = torrents.clone();
             tokio::spawn(async move {
-                // Held until the job ends, is paused or is deleted, which all end `task`.
-                let _slot = slot;
                 let task_id = task.id();
                 let outcome = task.await;
+                // Held until the job ends, is paused or is deleted, which all end `task`.
+                drop(slot);
                 {
                     // A job paused and resumed quickly already has a newer task under its id.
                     let mut running = service.running.lock().expect("running lock");
@@ -435,16 +527,24 @@ impl Service {
                         running.remove(&id);
                     }
                 }
-                if let Ok(Err(e)) = outcome {
-                    // The database failed mid-job; record it if it has recovered.
-                    let _ = service
-                        .runner
-                        .store
-                        .set_status(id, Status::Failed, Some(&e.to_string()))
-                        .await;
-                }
+                let finished = match outcome {
+                    Ok(Ok(finished)) => finished,
+                    Ok(Err(e)) => {
+                        // The database failed mid-job; record it if it has recovered.
+                        let _ = service
+                            .runner
+                            .store
+                            .set_status(id, Status::Failed, Some(&e.to_string()))
+                            .await;
+                        None
+                    }
+                    Err(_) => None,
+                };
                 service.changed(id);
                 notify::job_finished(&service.notifications, &service.runner.store, id);
+                if let Some(download) = finished {
+                    service.spawn_seed(&torrents, id, download);
+                }
             });
         }
     }

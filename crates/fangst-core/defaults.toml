@@ -25,6 +25,11 @@ persist_interval_secs = 10
 max_active = 5
 # TCP port peers connect to. Forward it on the router for incoming peers.
 listen_port = 6881
+# A finished torrent seeds until it has uploaded this many times its size, or for seed_time_secs,
+# whichever comes first. Leave a key out for no limit of that kind. Categories can override both.
+seed_ratio = 1.0
+# Seconds a finished torrent seeds at most (7 days).
+seed_time_secs = 604800
 
 [extract]
 # Delete the archive files of a job once every archive in it extracted.

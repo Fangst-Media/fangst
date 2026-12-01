@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use fangst_torrent::{Engine, Metadata, Watch};
+use fangst_torrent::{Download, Engine, Metadata, Watch};
 
 use crate::progress::Meter;
 use crate::{Error, Job, Kind, Status, Store, now};
@@ -30,6 +30,8 @@ pub struct TorrentStatus {
     pub uploaded_bytes: u64,
     pub download_bps: u64,
     pub upload_bps: u64,
+    /// Whether the finished torrent is in the engine, uploading to peers until its limits.
+    pub seeding: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +46,7 @@ pub struct TorrentFile {
 pub(crate) struct Live(Arc<Mutex<HashMap<i64, Watch>>>);
 
 /// Removes its job from [`Live`] when dropped, which also covers a job task that is aborted.
-struct Watching {
+pub(crate) struct Watching {
     live: Live,
     id: i64,
 }
@@ -56,7 +58,7 @@ impl Drop for Watching {
 }
 
 impl Live {
-    fn watch(&self, id: i64, watch: Watch) -> Watching {
+    pub(crate) fn watch(&self, id: i64, watch: Watch) -> Watching {
         self.0.lock().expect("live lock").insert(id, watch);
         Watching {
             live: self.clone(),
@@ -125,12 +127,13 @@ pub(crate) async fn status(
         uploaded_bytes: progress.map_or(0, |p| p.uploaded_bytes),
         download_bps: progress.map_or(0, |p| p.download_bps),
         upload_bps: progress.map_or(0, |p| p.upload_bps),
+        seeding: job.status == Status::Completed && progress.is_some(),
     }))
 }
 
-struct TorrentRow {
-    magnet: Option<String>,
-    metainfo: Option<Vec<u8>>,
+pub(crate) struct TorrentRow {
+    pub(crate) magnet: Option<String>,
+    pub(crate) metainfo: Option<Vec<u8>>,
 }
 
 impl Store {
@@ -215,7 +218,7 @@ impl Store {
             .ok_or(Error::NotFound(id))
     }
 
-    async fn torrent(&self, id: i64) -> Result<TorrentRow, Error> {
+    pub(crate) async fn torrent(&self, id: i64) -> Result<TorrentRow, Error> {
         let row: Option<(Option<String>, Option<Vec<u8>>)> =
             sqlx::query_as("SELECT magnet, metainfo FROM torrent_jobs WHERE job_id = ?")
                 .bind(id)
@@ -270,8 +273,8 @@ pub struct TorrentRunner {
 }
 
 impl TorrentRunner {
-    /// Runs one torrent job to the end. A finished torrent is removed from the engine and stops
-    /// uploading; the files stay in the job folder.
+    /// Runs one torrent job to the end without seeding: a finished torrent is removed from the
+    /// engine and the files stay in the job folder. [`crate::Service`] seeds instead.
     ///
     /// # Errors
     /// When the database fails. A torrent that fails is marked failed with the reason.
@@ -279,34 +282,45 @@ impl TorrentRunner {
         self.store
             .set_status(job.id, Status::Downloading, None)
             .await?;
-        self.execute(job).await
+        if let Some(download) = self.execute(job).await? {
+            download.stop().await;
+        }
+        Ok(())
     }
 
     /// [`TorrentRunner::run`] for a job whose status the caller already set to downloading.
-    pub(crate) async fn execute(&self, job: &Job) -> Result<(), Error> {
+    /// Returns the finished torrent, still in the engine, for the caller to seed.
+    pub(crate) async fn execute(&self, job: &Job) -> Result<Option<Download>, Error> {
         let running = self.store.start_meter(job.id);
-        let failure = self.download(job, &running.meter).await?;
+        let outcome = self.download(job, &running.meter).await?;
         running.finish().await?;
-        match failure {
-            Some(reason) => {
+        match outcome {
+            Err(reason) => {
                 self.store
                     .set_status(job.id, Status::Failed, Some(&reason))
-                    .await
+                    .await?;
+                Ok(None)
             }
-            None => self.store.set_status(job.id, Status::Completed, None).await,
+            Ok(download) => {
+                self.store
+                    .set_status(job.id, Status::Completed, None)
+                    .await?;
+                Ok(Some(download))
+            }
         }
     }
 
-    /// Fetches the metadata if needed and downloads the torrent. Returns why it fails, if it does.
-    async fn download(&self, job: &Job, meter: &Meter) -> Result<Option<String>, Error> {
+    /// Fetches the metadata if needed and downloads the torrent. Returns the finished torrent, or
+    /// why it fails.
+    async fn download(&self, job: &Job, meter: &Meter) -> Result<Result<Download, String>, Error> {
         let out = self.store.job_folder(job, &self.root).await?;
         let row = self.store.torrent(job.id).await?;
         let metainfo = if let Some(bytes) = row.metainfo {
             bytes
         } else {
             let Some(link) = row.magnet else {
-                return Ok(Some(
-                    "the job has neither metadata nor a magnet link".to_owned(),
+                return Ok(Err(
+                    "the job has neither metadata nor a magnet link".to_owned()
                 ));
             };
             self.store
@@ -317,13 +331,13 @@ impl TorrentRunner {
                     self.store.set_torrent_metadata(job.id, &meta).await?;
                     meta.torrent
                 }
-                Err(e) => return Ok(Some(e.to_string())),
+                Err(e) => return Ok(Err(e.to_string())),
             }
         };
 
         let download = match self.engine.start_torrent(&metainfo, &out).await {
             Ok(download) => download,
-            Err(e) => return Ok(Some(e.to_string())),
+            Err(e) => return Ok(Err(e.to_string())),
         };
         let _watching = self.live.watch(job.id, download.watch());
         let kept = download.kept_bytes();
@@ -341,7 +355,6 @@ impl TorrentRunner {
         }
         let result = download.wait().await;
         meter.settle(download.have_bytes());
-        download.stop().await;
         match result {
             Ok(()) => {
                 self.store
@@ -351,9 +364,12 @@ impl TorrentRunner {
                         &format!("downloaded {} bytes from peers", total - kept),
                     )
                     .await?;
-                Ok(None)
+                Ok(Ok(download))
             }
-            Err(e) => Ok(Some(e.to_string())),
+            Err(e) => {
+                download.stop().await;
+                Ok(Err(e.to_string()))
+            }
         }
     }
 }
