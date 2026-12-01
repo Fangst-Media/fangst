@@ -122,3 +122,10 @@ secret manager around.
   key again, and a copy of the database plus `master.key` should not hand over working keys. A
   key generated later must be shown once, when it is made. Rotating the master key now ends every
   stored API key; the environment key comes back on the next start.
+- **Key file permissions.** On Unix the daemon refuses to start when an existing `master.key` can
+  be read by its group or other users, naming the file and the `chmod 600` that fixes it. The
+  check runs on the opened file, not the path, so the file can't be swapped in between. On
+  Windows the file still inherits the data folder's ACL: tightening it needs the Win32 security
+  API, which means `unsafe` calls, so it is left to the folder's permissions for now. The derived
+  subkeys, the cipher's key schedule and the bytes read from the file are zeroed when dropped.
+  Copies the compiler or the operating system makes (registers, swap) are out of reach of this.

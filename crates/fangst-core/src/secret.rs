@@ -13,6 +13,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
@@ -22,7 +23,7 @@ const TOKEN_BYTES: usize = 32;
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
-    /// The key file exists but is not a key this module wrote.
+    /// The key file exists but is not a key this module wrote, or other users can read it.
     BadKeyFile(String),
     /// A sealed value was changed, truncated or sealed with another key.
     Tampered,
@@ -59,6 +60,13 @@ pub struct MasterKey {
     lookup: [u8; KEY_LEN],
 }
 
+impl Drop for MasterKey {
+    fn drop(&mut self) {
+        self.seal.zeroize();
+        self.lookup.zeroize();
+    }
+}
+
 impl fmt::Debug for MasterKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MasterKey(..)")
@@ -73,8 +81,8 @@ impl MasterKey {
     pub fn load_or_create(path: &Path) -> Result<Self, Error> {
         match Self::load(path) {
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                let bytes: [u8; KEY_LEN] = random_bytes()?;
-                if publish(path, &bytes)? {
+                let bytes = Zeroizing::new(random_bytes::<KEY_LEN>()?);
+                if publish(path, bytes.as_ref())? {
                     Ok(Self::from_bytes(&bytes))
                 } else {
                     // Another process created the key first; its key is the one in use.
@@ -86,15 +94,19 @@ impl MasterKey {
     }
 
     fn load(path: &Path) -> Result<Self, Error> {
-        let bytes = std::fs::read(path)?;
-        let bytes: [u8; KEY_LEN] = bytes.as_slice().try_into().map_err(|_| {
-            Error::BadKeyFile(format!(
-                "{} holds {} bytes, expected {KEY_LEN}",
-                path.display(),
-                bytes.len()
-            ))
-        })?;
-        Ok(Self::from_bytes(&bytes))
+        let file = std::fs::File::open(path)?;
+        check_private(path, &file)?;
+        let mut bytes = Zeroizing::new(Vec::with_capacity(KEY_LEN));
+        io::Read::read_to_end(&mut io::Read::take(file, KEY_LEN as u64 + 1), &mut bytes)?;
+        let key: Zeroizing<[u8; KEY_LEN]> =
+            Zeroizing::new(bytes.as_slice().try_into().map_err(|_| {
+                Error::BadKeyFile(format!(
+                    "{} holds {} bytes, expected {KEY_LEN}",
+                    path.display(),
+                    bytes.len()
+                ))
+            })?);
+        Ok(Self::from_bytes(&key))
     }
 
     #[must_use]
@@ -207,6 +219,28 @@ fn sync_parent(path: &Path) {
 // Windows has no handle to flush a directory entry with; NTFS journals the link itself.
 #[cfg(not(unix))]
 fn sync_parent(_path: &Path) {}
+
+/// Refuses a key file that other users can read: anyone who can read it can decrypt every stored
+/// secret. Checked on the open file, so it can't be swapped between the check and the read.
+#[cfg(unix)]
+fn check_private(path: &Path, file: &std::fs::File) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = file.metadata()?.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(Error::BadKeyFile(format!(
+            "{} can be read by other users (mode {mode:o}); run `chmod 600 {}` and check who could have copied it",
+            path.display(),
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+// Windows has no mode bits; the data folder's ACL is what protects the key there.
+#[cfg(not(unix))]
+fn check_private(_path: &Path, _file: &std::fs::File) -> Result<(), Error> {
+    Ok(())
+}
 
 #[cfg(unix)]
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
@@ -352,6 +386,32 @@ mod tests {
             MasterKey::load_or_create(&path),
             Err(Error::BadKeyFile(_))
         ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_other_users_can_read_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fangst-key-{}", random_token().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("master.key");
+        MasterKey::load_or_create(&path).unwrap();
+        for mode in [0o640, 0o604, 0o644] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            match MasterKey::load_or_create(&path) {
+                Err(Error::BadKeyFile(why)) => {
+                    assert!(why.contains("can be read by other users"), "{why}");
+                    assert!(why.contains("chmod 600"), "{why}");
+                }
+                other => panic!("mode {mode:o}: {other:?}"),
+            }
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(
+            MasterKey::load_or_create(&path).is_ok(),
+            "read-only for the owner is fine"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
