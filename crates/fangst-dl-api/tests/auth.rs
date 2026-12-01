@@ -25,6 +25,10 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with_hash_slots(slots: usize) -> Harness {
+    harness_with(slots, |_| {}).await
+}
+
+async fn harness_with(slots: usize, adjust: impl FnOnce(&mut AuthSettings)) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
     let auth = Auth::with_hash_slots(
@@ -56,7 +60,7 @@ async fn harness_with_hash_slots(slots: usize) -> Harness {
         },
         post_processors: Vec::new(),
     };
-    let settings = AuthSettings {
+    let mut settings = AuthSettings {
         login: LoginLimits {
             free_attempts: 3,
             // Long enough that a slow CI runner never sees the wait run out between two requests.
@@ -65,6 +69,7 @@ async fn harness_with_hash_slots(slots: usize) -> Harness {
         },
         ..AuthSettings::default()
     };
+    adjust(&mut settings);
     Harness {
         app: router(Service::new(runner), auth, settings),
         _dir: dir,
@@ -553,4 +558,65 @@ async fn auth_logins_past_the_hashing_limit_get_503() {
         }
     }
     assert!(busy >= 1, "with one slot, parallel logins are refused");
+}
+
+#[tokio::test]
+async fn auth_rate_limit_counts_the_client_a_trusted_proxy_names() {
+    let h = harness_with(4, |s| {
+        s.trusted_proxies = vec![fangst_dl_api::parse_trusted_proxy("10.0.0.0/8").unwrap()];
+    })
+    .await;
+    set_first_password(&h).await;
+    let via_proxy = |client: &'static str| {
+        let h = &h;
+        async move {
+            send(
+                h,
+                "POST",
+                "/api/v1/auth/login",
+                Call {
+                    json: Some(
+                        serde_json::json!({"username": "admin", "password": "guess-guess-guess"}),
+                    ),
+                    from: Some("10.0.0.2:4000"),
+                    headers: vec![("x-forwarded-for", client)],
+                    ..Call::default()
+                },
+            )
+            .await
+            .status
+        }
+    };
+    for _ in 0..4 {
+        assert_eq!(via_proxy("198.51.100.7").await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        via_proxy("198.51.100.7").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        via_proxy("203.0.113.9").await,
+        StatusCode::UNAUTHORIZED,
+        "another client behind the same proxy is not blocked"
+    );
+    assert_eq!(
+        via_proxy("203.0.113.9, 198.51.100.7").await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a forged left-most hop does not escape the limit"
+    );
+
+    // Not from a trusted proxy: the header is ignored and the peer is counted.
+    let direct = send(
+        &h,
+        "POST",
+        "/api/v1/auth/login",
+        Call {
+            json: Some(serde_json::json!({"username": "admin", "password": PASSWORD})),
+            from: Some("192.0.2.50:4000"),
+            headers: vec![("x-forwarded-for", "198.51.100.7")],
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(direct.status, StatusCode::OK);
 }

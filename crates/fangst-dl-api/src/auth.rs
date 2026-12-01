@@ -16,16 +16,19 @@ use utoipa::ToSchema;
 
 use crate::limit::LoginLimits;
 use crate::{ApiError, ApiState, busy, error, internal};
+use ipnet::IpNet;
 
 pub(crate) const SESSION_COOKIE: &str = "fangst_session";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSettings {
     pub session_lifetime: Duration,
     /// Mark the session cookie `Secure`. Turn on when the daemon is only reached over HTTPS;
     /// browsers then refuse to send the cookie over plain HTTP.
     pub secure_cookie: bool,
     pub login: LoginLimits,
+    /// Reverse proxies whose `X-Forwarded-For` is believed. Empty: every caller is the TCP peer.
+    pub trusted_proxies: Vec<IpNet>,
 }
 
 impl Default for AuthSettings {
@@ -35,6 +38,7 @@ impl Default for AuthSettings {
             session_lifetime: Duration::from_hours(30 * 24),
             secure_cookie: false,
             login: LoginLimits::default(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -185,9 +189,15 @@ fn set_cookie(settings: &AuthSettings, token: &str, max_age: Duration) -> Header
     .expect("cookie is ASCII")
 }
 
-pub(crate) fn client(connect: Option<&ConnectInfo<SocketAddr>>) -> IpAddr {
+/// The address rate limits count against: the TCP peer, or the client a trusted proxy names.
+pub(crate) fn client(
+    connect: Option<&ConnectInfo<SocketAddr>>,
+    headers: &HeaderMap,
+    settings: &AuthSettings,
+) -> IpAddr {
     // Without connection info (in-process tests) every caller shares one bucket.
-    connect.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip())
+    let peer = connect.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip());
+    crate::proxy::client_address(peer, headers, &settings.trusted_proxies)
 }
 
 fn too_many(wait: Duration) -> Response {
@@ -242,9 +252,14 @@ const WRONG_LOGIN: &str = "wrong username or password";
 pub(crate) async fn login(
     State(state): State<ApiState>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
-    let client = client(connect.as_ref().map(|Extension(c)| c));
+    let client = client(
+        connect.as_ref().map(|Extension(c)| c),
+        &headers,
+        &state.settings,
+    );
     if let Err(wait) = state
         .limiter
         .attempt(client, &body.username, Instant::now())
@@ -345,6 +360,7 @@ pub(crate) async fn change_password(
     State(state): State<ApiState>,
     Extension(caller): Extension<Caller>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<PasswordChange>,
 ) -> Response {
     let user_id = caller.user.id;
@@ -354,7 +370,11 @@ pub(crate) async fn change_password(
     };
     if has_password {
         // A stolen session or key must not be enough to guess the password and take the account.
-        let client = client(connect.as_ref().map(|Extension(c)| c));
+        let client = client(
+            connect.as_ref().map(|Extension(c)| c),
+            &headers,
+            &state.settings,
+        );
         let account = caller.user.username.as_str();
         if let Err(wait) = state.limiter.attempt(client, account, Instant::now()) {
             return too_many(wait);

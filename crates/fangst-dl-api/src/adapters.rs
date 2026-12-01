@@ -334,6 +334,8 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
         parts
             .extensions
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>(),
+        &parts.headers,
+        &state.settings,
     );
     let Ok(body) = axum::body::to_bytes(body, MAX_NZB_BYTES).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();

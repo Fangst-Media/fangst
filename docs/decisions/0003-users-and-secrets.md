@@ -81,3 +81,12 @@ secret manager around.
   `LoginLimits`), not yet in `defaults.toml`, because nothing reads that file yet.
 - Rotating the master key means re-sealing every secret and API key; there is no command for it
   yet.
+
+## Amendment (#94): hardening after the security review
+
+- **Trusted proxies.** `fangst-dl serve --trusted-proxy <address or CIDR>` (repeatable, empty by
+  default) names reverse proxies in front of the daemon. Only when the TCP peer is in that list is
+  `X-Forwarded-For` read, and then from the right: the first hop that is not itself a trusted
+  proxy is the client the rate limits count. Hops to its left were written by the client and are
+  ignored, so a forged header buys nothing. Without the flag every caller is its TCP peer, and
+  everyone behind an untrusted proxy still shares one limit.

@@ -127,6 +127,12 @@ struct ServeArgs {
     /// Mark the session cookie Secure; use when the API is only reached over HTTPS.
     #[arg(long)]
     secure_cookie: bool,
+    /// Address or network (`10.0.0.2`, `172.16.0.0/12`) of a reverse proxy in front of the daemon.
+    /// Requests from it are counted against the client it names in `X-Forwarded-For` for the
+    /// sign-in rate limits, instead of all sharing the proxy's address. Repeatable; leave it out
+    /// when nothing sits in front, or anyone could pick the address they are counted as.
+    #[arg(long = "trusted-proxy", value_name = "ADDR_OR_CIDR", value_parser = fangst_dl_api::parse_trusted_proxy)]
+    trusted_proxies: Vec<fangst_dl_api::IpNet>,
     #[command(flatten)]
     usenet: UsenetArgs,
     #[command(flatten)]
@@ -319,6 +325,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
 
     let settings = fangst_dl_api::AuthSettings {
         secure_cookie: args.secure_cookie,
+        trusted_proxies: args.trusted_proxies.clone(),
         ..fangst_dl_api::AuthSettings::default()
     };
     let app = fangst_dl_api::router_with_adapters(

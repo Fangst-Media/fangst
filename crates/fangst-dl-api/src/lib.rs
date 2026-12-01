@@ -11,10 +11,13 @@ mod adapters;
 mod auth;
 mod fetch;
 mod limit;
+mod proxy;
 
 pub use auth::{AuthSettings, LoginRequest, PasswordChange, UserDto};
 pub use fetch::FetchLimits;
+pub use ipnet::IpNet;
 pub use limit::LoginLimits;
+pub use proxy::parse_trusted_proxy;
 
 use axum::Json;
 use axum::Router;
