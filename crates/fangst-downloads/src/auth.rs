@@ -1,7 +1,8 @@
 //! Users, their API keys and sessions, and secrets kept for them, all in `downloads.db`.
 //!
-//! Passwords are stored as Argon2id hashes. API keys and secrets are encrypted under the master
-//! key; API keys are found by a keyed hash. Session tokens are stored as SHA-256 hashes only.
+//! Passwords are stored as Argon2id hashes. API keys are stored only as a keyed hash, so they can
+//! be matched but never shown again. Secrets are encrypted under the master key. Session tokens are
+//! stored as SHA-256 hashes only.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -213,10 +214,6 @@ impl Auth {
     /// [`Error::Invalid`] when another user already holds the same key.
     pub async fn set_api_key(&self, user_id: i64, name: &str, api_key: &str) -> Result<(), Error> {
         let lookup = self.key.lookup_hash(api_key.as_bytes());
-        let sealed = self.key.seal(
-            api_key_context(user_id, name).as_bytes(),
-            api_key.as_bytes(),
-        )?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM api_keys WHERE user_id = ? AND name = ?")
             .bind(user_id)
@@ -224,13 +221,12 @@ impl Auth {
             .execute(&mut *tx)
             .await?;
         let inserted = sqlx::query(
-            "INSERT INTO api_keys (user_id, name, lookup, sealed, created_at) VALUES (?, ?, ?, ?, ?)
+            "INSERT INTO api_keys (user_id, name, lookup, created_at) VALUES (?, ?, ?, ?)
              ON CONFLICT (lookup) DO NOTHING",
         )
         .bind(user_id)
         .bind(name)
         .bind(lookup)
-        .bind(sealed)
         .bind(now())
         .execute(&mut *tx)
         .await?;
@@ -239,28 +235,6 @@ impl Auth {
         }
         tx.commit().await?;
         Ok(())
-    }
-
-    /// A user's API key as it was given, for showing it to its owner.
-    ///
-    /// # Errors
-    /// When the database read fails or the stored key can't be decrypted.
-    pub async fn api_key(&self, user_id: i64, name: &str) -> Result<Option<String>, Error> {
-        let sealed: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT sealed FROM api_keys WHERE user_id = ? AND name = ?")
-                .bind(user_id)
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await?;
-        sealed
-            .map(|sealed| {
-                let plain = self
-                    .key
-                    .open(api_key_context(user_id, name).as_bytes(), &sealed)?;
-                String::from_utf8(plain)
-                    .map_err(|_| Error::Corrupt("an API key is not text".to_owned()))
-            })
-            .transpose()
     }
 
     /// # Errors
@@ -372,10 +346,6 @@ const SESSION_TOUCH_SECS: i64 = 60;
 
 fn secs(duration: Duration) -> i64 {
     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
-}
-
-fn api_key_context(user_id: i64, name: &str) -> String {
-    format!("api_key:{user_id}:{name}")
 }
 
 fn check_length(password: &str) -> Result<(), Error> {

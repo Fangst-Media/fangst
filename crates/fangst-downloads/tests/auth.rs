@@ -22,6 +22,15 @@ async fn setup() -> Setup {
     Setup { dir, store, key }
 }
 
+async fn pool(s: &Setup) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        s.dir.path().join("downloads.db").display()
+    ))
+    .await
+    .unwrap()
+}
+
 fn database_bytes(dir: &std::path::Path) -> Vec<u8> {
     let mut all = Vec::new();
     for name in ["downloads.db", "downloads.db-wal"] {
@@ -50,13 +59,19 @@ async fn auth_bootstrap_gives_the_first_user_the_environment_key() {
             .unwrap(),
         Some(admin.clone())
     );
-    assert_eq!(
-        auth.api_key(admin.id, ENVIRONMENT_KEY)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("first-environment-key")
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('api_keys')")
+        .fetch_all(&pool(&s).await)
+        .await
+        .unwrap();
+    assert!(
+        !columns.iter().any(|c| c == "sealed"),
+        "only the lookup hash is kept, so a key can't be read back: {columns:?}"
     );
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM api_keys")
+        .fetch_all(&pool(&s).await)
+        .await
+        .unwrap();
+    assert_eq!(names, [ENVIRONMENT_KEY]);
 
     let again = auth.bootstrap("rotated-environment-key").await.unwrap();
     assert_eq!(again, admin, "a restart reuses the first user");

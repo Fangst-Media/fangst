@@ -117,3 +117,8 @@ secret manager around.
   of the 30-day lifetime (`auth.session_lifetime_secs`). Migration `0007_session_idle.sql` adds
   `sessions.last_seen_at`; a lookup moves it forward at most once a minute, so reads don't each
   become a database write.
+- **API keys are only matched.** `api_keys.sealed` is dropped (migration
+  `0008_api_keys_lookup_only.sql`); a key is stored only as its HMAC lookup hash. Nothing showed a
+  key again, and a copy of the database plus `master.key` should not hand over working keys. A
+  key generated later must be shown once, when it is made. Rotating the master key now ends every
+  stored API key; the environment key comes back on the next start.
