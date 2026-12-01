@@ -5,7 +5,7 @@ set -eu
 # `command: --host news.example.com` works. A fangst-dl subcommand runs fangst-dl; anything else
 # runs as given, for debugging.
 case "${1:-}" in
-    serve | get | openapi | reset-password | help | --version | -V | --help | -h)
+    serve | get | openapi | reset-password | report | help | --version | -V | --help | -h)
         set -- fangst-dl "$@"
         ;;
     '' | -*)

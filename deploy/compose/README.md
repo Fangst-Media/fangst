@@ -40,6 +40,18 @@ The daemon reports file paths as `/data/downloads/...`, because it keeps downloa
     command: --host news.example.com --user me --password-env NEWS_PASSWORD --connections 20
 ```
 
+## Bug reports
+
+`fangst-dl report` writes a zip to attach to a bug report: machine info, the flags with credentials removed, the newest job timelines and the log you save. It works whether the daemon runs or not. Pass the same flags as in `command`, so the report can describe them and knows which secrets to remove:
+
+```sh
+docker compose -f fangst-dl.yml logs --no-color fangst-dl > data/fangst.log
+docker compose -f fangst-dl.yml run --rm fangst-dl report --data-dir /data \
+    --out /data/fangst-report.zip --log /data/fangst.log --host news.example.com
+```
+
+The zip lands in `data/`. Credentials, URL paths and queries, magnet links, archive passwords and the home folder are taken out; job and file names stay, so read it before posting it publicly.
+
 ## Building the image yourself
 
 From the repo root:
