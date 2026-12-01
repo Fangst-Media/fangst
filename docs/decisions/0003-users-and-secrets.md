@@ -90,3 +90,12 @@ secret manager around.
   proxy is the client the rate limits count. Hops to its left were written by the client and are
   ignored, so a forged header buys nothing. Without the flag every caller is its TCP peer, and
   everyone behind an untrusted proxy still shares one limit.
+- **Guess budget per account name.** The per-address limit can't see someone with many
+  addresses: an IPv6 /48 is 65,536 /64 buckets with 5 free guesses an hour each. Each account
+  name, lowercased, also counts failed attempts from every address together. Past
+  `auth.account_free_attempts` (10) an attempt is held before its password is checked, for a
+  hold that starts at 0.5 s and doubles up to 30 s; attempts arriving together are checked one
+  hold apart. Nobody is refused, so this slows the owner's sign-in during an attack but never
+  locks them out, which is why per-username limits were turned down above. A right password takes
+  back only its own attempt. All limits now live in `[auth]` of `defaults.toml` and `TUNING.md`.
+  A breached-password check was considered and left out: it needs a network call at sign-in.

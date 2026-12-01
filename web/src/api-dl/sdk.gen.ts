@@ -19,7 +19,7 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 };
 
 /**
- * Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`.
+ * Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`; repeated failures against one account name, from any address, make the answer take longer.
  */
 export const login = <ThrowOnError extends boolean = false>(options: Options<LoginData, ThrowOnError>) => (options.client ?? client).post<LoginResponses, LoginErrors, ThrowOnError>({
     url: '/api/v1/auth/login',

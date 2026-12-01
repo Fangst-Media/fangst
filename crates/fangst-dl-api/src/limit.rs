@@ -1,7 +1,13 @@
-//! Backoff for password attempts, per client address.
+//! Backoff for password attempts, per client address and per account name.
 //!
 //! An attempt counts as failed the moment it starts and is forgiven when it succeeds, so firing
 //! many attempts in parallel gets no more guesses than sending them one by one.
+//!
+//! The per-address limit refuses a client for a while (429). It can't stop someone who owns many
+//! addresses, such as an IPv6 /48 with 65,536 /64 buckets, so each account name also has a guess
+//! budget. Past it, attempts against that name are held for a growing delay before the password
+//! is checked. Nobody is refused, so a stranger can slow a known user's sign-in but never lock
+//! them out.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -10,27 +16,45 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoginLimits {
-    /// Failed attempts allowed before the first wait.
+    /// Failed attempts from one client allowed before the first wait.
     pub free_attempts: u32,
     /// The first wait; each further failure doubles it.
     pub base_delay: Duration,
     pub max_delay: Duration,
-    /// A client with no failures for this long starts over.
+    /// A client or account with no failures for this long starts over.
     pub forget_after: Duration,
-    /// Upper bound on clients remembered at once, so a flood of addresses can't exhaust memory.
+    /// Upper bound on clients, and separately on account names, remembered at once, so a flood
+    /// of addresses or made-up names can't exhaust memory.
     pub max_clients: usize,
+    /// Failed attempts against one account name, from anywhere, before attempts are held.
+    pub account_free_attempts: u32,
+    /// The first hold; each further failure doubles it.
+    pub account_base_delay: Duration,
+    /// The longest any attempt is held, however many are waiting.
+    pub account_max_delay: Duration,
+}
+
+impl From<&fangst_core::defaults::Auth> for LoginLimits {
+    fn from(d: &fangst_core::defaults::Auth) -> Self {
+        Self {
+            free_attempts: d.login_free_attempts,
+            base_delay: Duration::from_secs(d.login_base_delay_secs),
+            max_delay: Duration::from_secs(d.login_max_delay_secs),
+            forget_after: Duration::from_secs(d.login_forget_after_secs),
+            max_clients: d.login_max_tracked,
+            account_free_attempts: d.account_free_attempts,
+            account_base_delay: Duration::from_millis(d.account_base_delay_ms),
+            account_max_delay: Duration::from_secs(d.account_max_delay_secs),
+        }
+    }
 }
 
 impl Default for LoginLimits {
+    /// The values in the built-in `defaults.toml`.
     fn default() -> Self {
-        Self {
-            // Enough for a few typos; after that 1 s, 2 s, 4 s ... up to 15 minutes per guess.
-            free_attempts: 5,
-            base_delay: Duration::from_secs(1),
-            max_delay: Duration::from_mins(15),
-            forget_after: Duration::from_hours(1),
-            max_clients: 10_000,
-        }
+        let defaults = fangst_core::defaults::Defaults::builtin()
+            .expect("the built-in defaults parse; fangst-core's tests check it");
+        Self::from(&defaults.auth)
     }
 }
 
@@ -44,6 +68,14 @@ struct Entry {
     last: Instant,
 }
 
+struct Account {
+    failures: u32,
+    /// When the next attempt may be checked. Parallel attempts each push it further, so they are
+    /// checked one hold apart instead of all at once.
+    next_check: Instant,
+    last: Instant,
+}
+
 /// Account names tracked per client. Failures beyond this still count toward the wait; they just
 /// can't be forgiven, which only matters to a client trying many names.
 const MAX_ACCOUNTS_PER_CLIENT: usize = 32;
@@ -54,57 +86,45 @@ fn account_key(account: &str) -> String {
 
 pub(crate) struct Limiter {
     limits: LoginLimits,
-    clients: Mutex<HashMap<IpAddr, Entry>>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    clients: HashMap<IpAddr, Entry>,
+    accounts: HashMap<String, Account>,
 }
 
 impl Limiter {
     pub(crate) fn new(limits: LoginLimits) -> Self {
         Self {
             limits,
-            clients: Mutex::new(HashMap::new()),
+            state: Mutex::new(State::default()),
         }
     }
 
-    /// Records an attempt from `client` against `account`, or says how long it must wait first.
+    /// Records a password attempt from `client` against `account`. `Ok` holds how long to wait
+    /// before checking the password; `Err` says how long the client must wait before trying.
     pub(crate) fn attempt(
         &self,
         client: IpAddr,
         account: &str,
         now: Instant,
-    ) -> Result<(), Duration> {
+    ) -> Result<Duration, Duration> {
         let client = bucket(client);
-        let mut clients = self.clients.lock().expect("limiter lock");
-        if !clients.contains_key(&client) && clients.len() >= self.limits.max_clients {
-            self.evict(&mut clients, now);
-        }
-        let entry = clients.entry(client).or_insert(Entry {
-            failures: 0,
-            by_account: HashMap::new(),
-            blocked_until: now,
-            last: now,
-        });
-        if now.duration_since(entry.last) >= self.limits.forget_after {
-            entry.failures = 0;
-            entry.by_account.clear();
-            entry.blocked_until = now;
-        }
+        let account = account_key(account);
+        let mut state = self.state.lock().expect("limiter lock");
+        let entry = self.client_entry(&mut state.clients, client, now);
         if entry.blocked_until > now {
             return Err(entry.blocked_until - now);
         }
-        entry.failures = entry.failures.saturating_add(1);
-        let account = account_key(account);
         if let Some(count) = entry.by_account.get_mut(&account) {
             *count = count.saturating_add(1);
         } else if entry.by_account.len() < MAX_ACCOUNTS_PER_CLIENT {
-            entry.by_account.insert(account, 1);
+            entry.by_account.insert(account.clone(), 1);
         }
-        entry.last = now;
-        if let Some(over) = entry.failures.checked_sub(self.limits.free_attempts)
-            && over > 0
-        {
-            entry.blocked_until = now + self.delay(over);
-        }
-        Ok(())
+        self.count_failure(entry, now);
+        Ok(self.hold(&mut state.accounts, account, now))
     }
 
     /// The password for `account` was right: failures against that account are forgiven.
@@ -117,13 +137,92 @@ impl Limiter {
         self.forgive(client, account, 1, now);
     }
 
+    fn client_entry<'a>(
+        &self,
+        clients: &'a mut HashMap<IpAddr, Entry>,
+        client: IpAddr,
+        now: Instant,
+    ) -> &'a mut Entry {
+        if !clients.contains_key(&client) && clients.len() >= self.limits.max_clients {
+            self.evict_clients(clients, now);
+        }
+        let entry = clients.entry(client).or_insert(Entry {
+            failures: 0,
+            by_account: HashMap::new(),
+            blocked_until: now,
+            last: now,
+        });
+        if now.duration_since(entry.last) >= self.limits.forget_after {
+            entry.failures = 0;
+            entry.by_account.clear();
+            entry.blocked_until = now;
+        }
+        entry
+    }
+
+    fn count_failure(&self, entry: &mut Entry, now: Instant) {
+        entry.failures = entry.failures.saturating_add(1);
+        entry.last = now;
+        if let Some(over) = entry.failures.checked_sub(self.limits.free_attempts)
+            && over > 0
+        {
+            entry.blocked_until =
+                now + doubled(self.limits.base_delay, over, self.limits.max_delay);
+        }
+    }
+
+    /// Counts the attempt against the account name and returns how long it is held.
+    fn hold(
+        &self,
+        accounts: &mut HashMap<String, Account>,
+        account: String,
+        now: Instant,
+    ) -> Duration {
+        if !accounts.contains_key(&account) && accounts.len() >= self.limits.max_clients {
+            self.evict_accounts(accounts, now);
+        }
+        let entry = accounts.entry(account).or_insert(Account {
+            failures: 0,
+            next_check: now,
+            last: now,
+        });
+        if now.duration_since(entry.last) >= self.limits.forget_after {
+            entry.failures = 0;
+            entry.next_check = now;
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        entry.last = now;
+        let Some(over) = entry
+            .failures
+            .checked_sub(self.limits.account_free_attempts)
+            .filter(|over| *over > 0)
+        else {
+            return Duration::ZERO;
+        };
+        let cap = now + self.limits.account_max_delay;
+        let check_at = entry.next_check.max(now).min(cap);
+        let step = doubled(
+            self.limits.account_base_delay,
+            over,
+            self.limits.account_max_delay,
+        );
+        entry.next_check = (check_at + step).min(cap);
+        check_at - now
+    }
+
     fn forgive(&self, client: IpAddr, account: &str, up_to: u32, now: Instant) {
         let client = bucket(client);
-        let mut clients = self.clients.lock().expect("limiter lock");
+        let account = account_key(account);
+        let mut state = self.state.lock().expect("limiter lock");
+        // Only the attempt that just ran is taken back from the account's budget: one right
+        // password says nothing about the other guesses against that name.
+        if let Some(entry) = state.accounts.get_mut(&account) {
+            entry.failures = entry.failures.saturating_sub(1);
+        }
+        let clients = &mut state.clients;
         let Some(entry) = clients.get_mut(&client) else {
             return;
         };
-        let account = account_key(account);
         let Some(count) = entry.by_account.get_mut(&account) else {
             return;
         };
@@ -141,15 +240,7 @@ impl Limiter {
         }
     }
 
-    fn delay(&self, over: u32) -> Duration {
-        let factor = 2u32.saturating_pow(over - 1);
-        self.limits
-            .base_delay
-            .saturating_mul(factor)
-            .min(self.limits.max_delay)
-    }
-
-    fn evict(&self, clients: &mut HashMap<IpAddr, Entry>, now: Instant) {
+    fn evict_clients(&self, clients: &mut HashMap<IpAddr, Entry>, now: Instant) {
         clients.retain(|_, e| {
             now.duration_since(e.last) < self.limits.forget_after || e.blocked_until > now
         });
@@ -162,6 +253,25 @@ impl Limiter {
             clients.remove(&oldest);
         }
     }
+
+    /// Drops the name with the fewest failures, so flooding made-up names can't push out the
+    /// count for a name under attack.
+    fn evict_accounts(&self, accounts: &mut HashMap<String, Account>, now: Instant) {
+        accounts.retain(|_, a| now.duration_since(a.last) < self.limits.forget_after);
+        if accounts.len() >= self.limits.max_clients
+            && let Some(least) = accounts
+                .iter()
+                .min_by_key(|(_, a)| (a.failures, a.last))
+                .map(|(name, _)| name.clone())
+        {
+            accounts.remove(&least);
+        }
+    }
+}
+
+/// `base` doubled for every failure past the first one over the allowance, up to `max`.
+fn doubled(base: Duration, over: u32, max: Duration) -> Duration {
+    base.saturating_mul(2u32.saturating_pow(over - 1)).min(max)
 }
 
 /// One IPv6 host usually owns a whole /64, so it counts as one client.
@@ -190,7 +300,23 @@ mod tests {
             max_delay: Duration::from_secs(4),
             forget_after: Duration::from_secs(100),
             max_clients: 3,
+            // High enough that the per-address tests never reach it.
+            account_free_attempts: 1000,
+            account_base_delay: Duration::from_secs(1),
+            account_max_delay: Duration::from_secs(8),
         })
+    }
+
+    fn account_limiter() -> Limiter {
+        Limiter::new(LoginLimits {
+            free_attempts: 1000,
+            account_free_attempts: 2,
+            ..limiter().limits
+        })
+    }
+
+    fn address(i: u32) -> IpAddr {
+        IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000 + i))
     }
 
     const A: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1));
@@ -279,6 +405,80 @@ mod tests {
         for i in 0..10u8 {
             let _ = l.attempt(IpAddr::V4(std::net::Ipv4Addr::new(10, 1, 0, i)), "u", t);
         }
-        assert!(l.clients.lock().unwrap().len() <= 3);
+        assert!(l.state.lock().unwrap().clients.len() <= 3);
+    }
+
+    #[test]
+    fn guesses_at_one_account_from_many_addresses_are_held_longer_and_longer() {
+        let l = account_limiter();
+        let t = Instant::now();
+        assert_eq!(l.attempt(address(1), "Admin", t), Ok(Duration::ZERO));
+        assert_eq!(l.attempt(address(2), "admin ", t), Ok(Duration::ZERO));
+        // Past the budget, attempts arriving together are checked one growing hold apart.
+        assert_eq!(l.attempt(address(3), "admin", t), Ok(Duration::ZERO));
+        assert_eq!(
+            l.attempt(address(4), "admin", t),
+            Ok(Duration::from_secs(1))
+        );
+        assert_eq!(
+            l.attempt(address(5), "admin", t),
+            Ok(Duration::from_secs(3))
+        );
+        assert_eq!(
+            l.attempt(address(6), "admin", t),
+            Ok(Duration::from_secs(7))
+        );
+        for i in 7..20 {
+            assert_eq!(
+                l.attempt(address(i), "admin", t),
+                Ok(Duration::from_secs(8)),
+                "no attempt is held past the cap, so the owner is slowed, never locked out"
+            );
+        }
+        assert_eq!(
+            l.attempt(address(30), "someone-else", t),
+            Ok(Duration::ZERO),
+            "other accounts are not affected"
+        );
+        let later = t + Duration::from_secs(100);
+        assert_eq!(
+            l.attempt(address(31), "admin", later),
+            Ok(Duration::ZERO),
+            "a quiet account starts over"
+        );
+    }
+
+    #[test]
+    fn a_right_password_takes_back_only_its_own_attempt_from_the_account() {
+        let l = account_limiter();
+        let t = Instant::now();
+        l.attempt(address(1), "admin", t).unwrap();
+        l.attempt(address(2), "admin", t).unwrap();
+        l.succeeded(address(2), "admin", t);
+        assert_eq!(
+            l.attempt(address(3), "admin", t),
+            Ok(Duration::ZERO),
+            "the owner's own sign-in doesn't use up the budget"
+        );
+        l.attempt(address(4), "admin", t).unwrap();
+        assert!(
+            l.attempt(address(5), "admin", t).unwrap() > Duration::ZERO,
+            "the guess before it still counts"
+        );
+    }
+
+    #[test]
+    fn made_up_names_cannot_push_out_an_account_under_attack() {
+        let l = account_limiter();
+        let t = Instant::now();
+        for i in 0..4 {
+            l.attempt(address(i), "admin", t).unwrap();
+        }
+        for i in 0..10 {
+            l.attempt(address(100 + i), &format!("nobody{i}"), t)
+                .unwrap();
+        }
+        assert!(l.state.lock().unwrap().accounts.len() <= 3);
+        assert!(l.attempt(address(50), "admin", t).unwrap() > Duration::ZERO);
     }
 }

@@ -15,7 +15,7 @@
         "tags": [
           "auth"
         ],
-        "description": "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`.",
+        "description": "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`; repeated failures against one account name, from any address, make the answer take longer.",
         "operationId": "login",
         "requestBody": {
           "content": {

@@ -396,10 +396,13 @@ async fn login(
     password: &str,
 ) -> Result<LoginOutcome, QueueError> {
     let now = std::time::Instant::now;
-    if let Err(wait) = state.limiter.attempt(client, username, now()) {
-        // Round up so a client that waits exactly this long is let through.
-        let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-        return Ok(LoginOutcome::RetryLater { seconds });
+    match state.limiter.attempt(client, username, now()) {
+        Ok(hold) => tokio::time::sleep(hold).await,
+        Err(wait) => {
+            // Round up so a client that waits exactly this long is let through.
+            let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            return Ok(LoginOutcome::RetryLater { seconds });
+        }
     }
     let user = match state.auth.user_for_api_key(password).await? {
         Some(user) => Some(user),

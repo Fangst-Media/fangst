@@ -95,3 +95,68 @@ File types the `postproc-safety` post-processor refuses. A job fails, naming the
 - Default: `["exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"]`
 - Range: any list, including an empty one
 - Add types you never expect in media downloads, such as `jar` or `hta`. Removing one lets that type through the check.
+
+## `[auth]`
+
+Sign-in limits of the download daemon's API. Password attempts are counted per client address (IPv6 per /64) and per account name. All of it is kept in memory and starts over when the daemon restarts.
+
+### `login_free_attempts`
+
+Failed attempts one client address may make before it has to wait. Wrong passwords and unknown users both count.
+
+- Default: `5`
+- Range: 1 or more
+- Raise it when several people share one address (an office, a VPN exit) and trip the limit by typing passwords wrong.
+
+### `login_base_delay_secs`
+
+The first wait once a client has used its free attempts. Each further failure doubles it.
+
+- Default: `1`
+- Range: 1 or more
+- Raise it to slow down guessing from one address sooner.
+
+### `login_max_delay_secs`
+
+The longest wait the doubling reaches.
+
+- Default: `900` (15 minutes)
+- Range: `login_base_delay_secs` or more
+- Lower it when you lock yourself out often; raise it when the daemon is reachable from the internet.
+
+### `login_forget_after_secs`
+
+A client address or account name without failures for this long starts over with its free attempts.
+
+- Default: `3600` (1 hour)
+- Range: 1 or more
+
+### `login_max_tracked`
+
+How many client addresses, and separately how many account names, are remembered at once. Past it the oldest quiet address, or the name with the fewest failures, is dropped, so a flood of addresses or made-up names can't use up memory.
+
+- Default: `10000`
+- Range: 1 or more
+
+### `account_free_attempts`
+
+Failed password attempts against one account name, from all addresses together, before further attempts against that name are held. The hold slows guessing from many addresses at once, which the per-address limit can't see. Nobody is refused: the right password still works after the hold, so someone guessing can slow your sign-in but not lock you out.
+
+- Default: `10`
+- Range: 1 or more
+- Raise it when many people or tools sign in to one shared account.
+
+### `account_base_delay_ms`
+
+How long the first attempt over `account_free_attempts` is held before its password is checked. Each further failure doubles it, and attempts arriving together are checked one hold apart.
+
+- Default: `500`
+- Range: 1 or more
+
+### `account_max_delay_secs`
+
+The longest any attempt is held, however many are waiting. This is also the longest your own sign-in can be slowed while someone guesses at your account.
+
+- Default: `30`
+- Range: 1 or more
+- Lower it if sign-in feels slow during an attack and you trust the per-address limit; raise it for a daemon on the open internet.

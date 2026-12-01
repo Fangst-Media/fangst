@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", features = ["ws", "macros"] }
+fangst-core = { version = "0.1.0", path = "../fangst-core" }
 fangst-downloads = { version = "0.1.0", path = "../fangst-downloads" }
 fangst-nntp = { version = "0.1.0", path = "../fangst-nntp" }
 fangst-providers = { version = "0.1.0", path = "../fangst-providers" }
@@ -24,12 +25,11 @@ ipnet = "2.12.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-tokio = { version = "1.54.1", features = ["sync", "macros"] }
+tokio = { version = "1.54.1", features = ["sync", "macros", "time"] }
 utoipa = "6.0.0"
 
 [dev-dependencies]
 fangst-bench = { path = "../../tools/fangst-bench" }
-fangst-core = { path = "../fangst-core" }
 fangst-nntp = { path = "../fangst-nntp" }
 fangst-providers = { path = "../fangst-providers" }
 fangst-usenet = { path = "../fangst-usenet" }

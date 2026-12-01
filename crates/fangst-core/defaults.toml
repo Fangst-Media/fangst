@@ -33,3 +33,21 @@ delete_archives = true
 [safety]
 # File types that fail a job, inside an archive or lying in the job folder. No dot, any case.
 blocked_extensions = ["exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"]
+
+[auth]
+# Failed sign-ins (or unmatched keys and sessions) from one address before it must wait.
+login_free_attempts = 5
+# Seconds of the first wait; it doubles with every further failure.
+login_base_delay_secs = 1
+# Longest wait the doubling reaches (15 minutes).
+login_max_delay_secs = 900
+# Seconds without failures after which an address or account name starts over (1 hour).
+login_forget_after_secs = 3600
+# Addresses, and separately account names, remembered at once.
+login_max_tracked = 10000
+# Failed password attempts against one account name, from all addresses, before attempts are held.
+account_free_attempts = 10
+# Milliseconds the first held attempt waits; it doubles with every further failure.
+account_base_delay_ms = 500
+# Longest any attempt is held before its password is checked.
+account_max_delay_secs = 30

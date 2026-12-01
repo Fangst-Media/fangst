@@ -241,7 +241,7 @@ const WRONG_LOGIN: &str = "wrong username or password";
     path = "/api/v1/auth/login",
     security(()),
     request_body = LoginRequest,
-    description = "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`.",
+    description = "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`; repeated failures against one account name, from any address, make the answer take longer.",
     responses(
         (status = 200, body = UserDto),
         (status = 401, body = ApiError),
@@ -260,11 +260,12 @@ pub(crate) async fn login(
         &headers,
         &state.settings,
     );
-    if let Err(wait) = state
+    match state
         .limiter
         .attempt(client, &body.username, Instant::now())
     {
-        return too_many(wait);
+        Ok(hold) => tokio::time::sleep(hold).await,
+        Err(wait) => return too_many(wait),
     }
     let user = match state.auth.login(&body.username, &body.password).await {
         Ok(Some(user)) => user,
@@ -376,8 +377,9 @@ pub(crate) async fn change_password(
             &state.settings,
         );
         let account = caller.user.username.as_str();
-        if let Err(wait) = state.limiter.attempt(client, account, Instant::now()) {
-            return too_many(wait);
+        match state.limiter.attempt(client, account, Instant::now()) {
+            Ok(hold) => tokio::time::sleep(hold).await,
+            Err(wait) => return too_many(wait),
         }
         let current = body.current_password.as_deref().unwrap_or_default();
         match state.auth.check_password(user_id, current).await {

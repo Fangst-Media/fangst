@@ -620,3 +620,35 @@ async fn auth_rate_limit_counts_the_client_a_trusted_proxy_names() {
     .await;
     assert_eq!(direct.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn auth_guesses_from_many_addresses_slow_the_account_but_never_lock_it() {
+    // The hold runs from the previous attempt's start, and a debug-build Argon2 check eats part
+    // of it, so it is long and the assertion below loose.
+    let hold = Duration::from_secs(3);
+    let h = harness_with(4, |s| {
+        s.login.account_free_attempts = 2;
+        s.login.account_base_delay = hold;
+        s.login.account_max_delay = hold;
+    })
+    .await;
+    set_first_password(&h).await;
+    for i in 0..3 {
+        let reply = login(
+            &h,
+            "admin",
+            "guess-guess-guess",
+            &format!("198.51.100.{i}:1"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+    let started = std::time::Instant::now();
+    let owner = login(&h, "admin", PASSWORD, "203.0.113.9:1").await;
+    assert_eq!(owner.status, StatusCode::OK, "held, not refused");
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}

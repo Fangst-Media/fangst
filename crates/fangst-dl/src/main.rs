@@ -326,6 +326,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     let settings = fangst_dl_api::AuthSettings {
         secure_cookie: args.secure_cookie,
         trusted_proxies: args.trusted_proxies.clone(),
+        login: fangst_dl_api::LoginLimits::from(&defaults.auth),
         ..fangst_dl_api::AuthSettings::default()
     };
     let app = fangst_dl_api::router_with_adapters(

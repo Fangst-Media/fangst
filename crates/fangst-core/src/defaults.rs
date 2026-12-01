@@ -14,6 +14,7 @@ pub struct Defaults {
     pub torrent: Torrent,
     pub extract: Extract,
     pub safety: Safety,
+    pub auth: Auth,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -90,6 +91,20 @@ pub struct Safety {
     pub blocked_extensions: Vec<String>,
 }
 
+/// Sign-in rate limits of the daemon's API.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Auth {
+    pub login_free_attempts: u32,
+    pub login_base_delay_secs: u64,
+    pub login_max_delay_secs: u64,
+    pub login_forget_after_secs: u64,
+    pub login_max_tracked: usize,
+    pub account_free_attempts: u32,
+    pub account_base_delay_ms: u64,
+    pub account_max_delay_secs: u64,
+}
+
 #[derive(Debug)]
 pub struct Error(toml::de::Error);
 
@@ -127,7 +142,10 @@ mod tests {
     const REST: &str = "[progress]\npublish_interval_ms = 1\nrate_window_secs = 1\npersist_interval_secs = 1\n\
         [torrent]\nmax_active = 1\nlisten_port = 1\n\
         [extract]\ndelete_archives = true\n\
-        [safety]\nblocked_extensions = [\"exe\"]\n";
+        [safety]\nblocked_extensions = [\"exe\"]\n\
+        [auth]\nlogin_free_attempts = 1\nlogin_base_delay_secs = 1\nlogin_max_delay_secs = 1\n\
+        login_forget_after_secs = 1\nlogin_max_tracked = 1\naccount_free_attempts = 1\n\
+        account_base_delay_ms = 1\naccount_max_delay_secs = 1\n";
 
     #[test]
     fn builtin_defaults_parse() {
@@ -147,6 +165,10 @@ mod tests {
                 "exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"
             ]
         );
+        assert_eq!(defaults.auth.login_free_attempts, 5);
+        assert_eq!(defaults.auth.login_max_delay_secs, 15 * 60);
+        assert_eq!(defaults.auth.account_free_attempts, 10);
+        assert_eq!(defaults.auth.account_max_delay_secs, 30);
     }
 
     #[test]
