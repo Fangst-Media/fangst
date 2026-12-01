@@ -98,11 +98,11 @@ File types the `postproc-safety` post-processor refuses. A job fails, naming the
 
 ## `[auth]`
 
-Sign-in limits of the download daemon's API. Password attempts are counted per client address (IPv6 per /64) and per account name. All of it is kept in memory and starts over when the daemon restarts.
+Sign-in limits of the download daemon's API. Password attempts are counted per client address (IPv6 per /64) and per account name; API keys and session cookies that match nothing count toward the same per-address limit. All of it is kept in memory and starts over when the daemon restarts.
 
 ### `login_free_attempts`
 
-Failed attempts one client address may make before it has to wait. Wrong passwords and unknown users both count.
+Failed attempts one client address may make before it has to wait. Wrong passwords, unknown users, and API keys or session cookies that match nothing all count. A session cookie that was valid once and has since expired does not count. While an address waits, every request from it that carries a key or cookie gets 429, even with the right one, so one tool set up with an old key slows every tool on the same address.
 
 - Default: `5`
 - Range: 1 or more

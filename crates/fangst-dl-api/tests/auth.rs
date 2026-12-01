@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 // Placeholders only; never real credentials.
-const KEY: &str = "environment-key-placeholder";
+const KEY: &str = "environment-key-placeholder-00000";
 const PASSWORD: &str = "placeholder-password";
 
 struct Harness {
@@ -651,4 +651,94 @@ async fn auth_guesses_from_many_addresses_slow_the_account_but_never_lock_it() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[tokio::test]
+async fn auth_wrong_api_keys_and_session_tokens_are_rate_limited() {
+    let h = harness().await;
+    let me = |key: Option<&'static str>, cookie: Option<&'static str>, from: &'static str| {
+        let h = &h;
+        async move {
+            send(
+                h,
+                "GET",
+                "/api/v1/auth/me",
+                Call {
+                    key,
+                    cookie,
+                    from: Some(from),
+                    ..Call::default()
+                },
+            )
+            .await
+        }
+    };
+    let guesser = "198.51.100.7:4000";
+    for _ in 0..2 {
+        assert_eq!(
+            me(Some("wrong-key"), None, guesser).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let forged = me(None, Some("fangst_session=forged"), guesser).await;
+    assert_eq!(forged.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        forged.set_cookie.unwrap().contains("Max-Age=0"),
+        "a cookie that opens nothing is cleared"
+    );
+    assert_eq!(
+        me(Some("wrong-key"), None, guesser).await.status,
+        StatusCode::UNAUTHORIZED,
+        "the attempt that crosses the limit is still looked up"
+    );
+    let blocked = me(Some(KEY), None, guesser).await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(blocked.retry_after.is_some());
+    assert_eq!(
+        login(&h, "admin", PASSWORD, guesser).await.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "the same limit guards the password sign-in"
+    );
+
+    let other = "203.0.113.9:4000";
+    assert_eq!(me(Some(KEY), None, other).await.status, StatusCode::OK);
+    assert_eq!(
+        me(None, None, other).await.status,
+        StatusCode::UNAUTHORIZED,
+        "no credential at all is not a guess"
+    );
+    for _ in 0..5 {
+        me(None, None, other).await;
+    }
+    assert_eq!(me(Some(KEY), None, other).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_an_ended_session_cookie_is_not_counted_as_a_guess() {
+    let h = harness_with(4, |s| s.session_lifetime = Duration::ZERO).await;
+    let ended = signed_in(&h).await;
+    for _ in 0..6 {
+        let reply = send(
+            &h,
+            "GET",
+            "/api/v1/auth/me",
+            Call {
+                cookie: Some(&ended),
+                ..Call::default()
+            },
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+    let key = send(
+        &h,
+        "GET",
+        "/api/v1/auth/me",
+        Call {
+            key: Some(KEY),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(key.status, StatusCode::OK, "{}", key.body);
 }

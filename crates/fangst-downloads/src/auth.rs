@@ -23,6 +23,11 @@ pub const ENVIRONMENT_KEY: &str = "environment";
 /// typeable; there is no upper bound on character classes, only length.
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
+/// The operator's API key is chosen by a person, not generated, so its length is the only
+/// guarantee of entropy. 32 characters is 128 bits as hex and far more as free text, beyond reach
+/// of online guessing even without the rate limit.
+pub const MIN_API_KEY_CHARS: usize = 32;
+
 /// Argon2 cost does not grow with length, but the request body should stay small.
 const MAX_PASSWORD_BYTES: usize = 1024;
 
@@ -305,6 +310,19 @@ impl Auth {
         .bind(now())
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// True when `token` belongs to a stored session, also one that has ended but not yet been
+    /// cleared. A browser still sending an old cookie is not guessing, and is not counted as such.
+    ///
+    /// # Errors
+    /// When the database read fails.
+    pub async fn session_known(&self, token: &str) -> Result<bool, Error> {
+        let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sessions WHERE token_hash = ?")
+            .bind(secret::sha256_hex(token.as_bytes()))
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(found.is_some())
     }
 
     /// # Errors

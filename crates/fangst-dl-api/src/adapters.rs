@@ -361,15 +361,22 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
             .collect(),
         body: body.to_vec(),
     };
-    let known = match adapter.credential(&request) {
+    let credential = adapter.credential(&request);
+    if matches!(credential, Credential::ApiKey(_) | Credential::Session(_))
+        && let Some(wait) = state.limiter.blocked(client, std::time::Instant::now())
+    {
+        return crate::auth::too_many(wait);
+    }
+    let mut session = None;
+    let known = match credential {
         Credential::NotNeeded => Ok(Some(())),
         Credential::Missing => return into_response(adapter.rejected(&request, true)),
         Credential::ApiKey(key) => state.auth.user_for_api_key(&key).await.map(|u| u.map(drop)),
-        Credential::Session(token) => state
-            .auth
-            .user_for_session(&token)
-            .await
-            .map(|u| u.map(drop)),
+        Credential::Session(token) => {
+            let user = state.auth.user_for_session(&token).await;
+            session = Some(token);
+            user.map(|u| u.map(drop))
+        }
         Credential::Login { username, password } => {
             return match login(&state, client, &username, &password).await {
                 Ok(outcome) => into_response(adapter.logged_in(&request, outcome)),
@@ -379,7 +386,12 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
     };
     match known {
         Ok(Some(())) => {}
-        Ok(None) => return into_response(adapter.rejected(&request, false)),
+        Ok(None) => {
+            if let Err(e) = crate::auth::count_unknown(&state, client, session.as_deref()).await {
+                return crate::internal(&e);
+            }
+            return into_response(adapter.rejected(&request, false));
+        }
         Err(e) => return crate::internal(&e),
     }
     let jobs: Arc<dyn Jobs> = Arc::new(state.jobs.clone());

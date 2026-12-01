@@ -1,4 +1,5 @@
-//! Backoff for password attempts, per client address and per account name.
+//! Backoff for password attempts, per client address and per account name, and for API keys and
+//! session tokens that match nothing, per client address.
 //!
 //! An attempt counts as failed the moment it starts and is forgiven when it succeeds, so firing
 //! many attempts in parallel gets no more guesses than sending them one by one.
@@ -125,6 +126,26 @@ impl Limiter {
         }
         self.count_failure(entry, now);
         Ok(self.hold(&mut state.accounts, account, now))
+    }
+
+    /// How long `client` must wait before any credential of theirs is looked at, if at all.
+    pub(crate) fn blocked(&self, client: IpAddr, now: Instant) -> Option<Duration> {
+        let client = bucket(client);
+        let state = self.state.lock().expect("limiter lock");
+        let entry = state.clients.get(&client)?;
+        (entry.blocked_until > now && now.duration_since(entry.last) < self.limits.forget_after)
+            .then(|| entry.blocked_until - now)
+    }
+
+    /// An API key or session token from `client` matched nothing. Counted after the lookup
+    /// rather than before it, so a client's own parallel requests with a good key never trip
+    /// the limit; keys and tokens are long enough that the few extra guesses a burst gets don't
+    /// matter.
+    pub(crate) fn lookup_failed(&self, client: IpAddr, now: Instant) {
+        let client = bucket(client);
+        let mut state = self.state.lock().expect("limiter lock");
+        let entry = self.client_entry(&mut state.clients, client, now);
+        self.count_failure(entry, now);
     }
 
     /// The password for `account` was right: failures against that account are forgiven.

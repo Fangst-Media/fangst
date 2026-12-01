@@ -16,7 +16,7 @@ The chart always runs one replica with the `Recreate` strategy: the daemon owns 
 | Value | Default | What it does |
 | --- | --- | --- |
 | `apiKey.existingSecret`, `apiKey.secretKey` | `""`, `api-key` | Secret holding the first user's API key. |
-| `apiKey.value` | `""` | The key itself, at least 16 characters; the chart then creates the Secret. One of the two is required. |
+| `apiKey.value` | `""` | The key itself, at least 32 characters; the chart then creates the Secret. One of the two is required. |
 | `timezone` | `Etc/UTC` | `TZ` for the daemon. |
 | `env`, `envFrom` | `[]` | Extra environment, for example the secret a `--password-env` flag names. |
 | `extraArgs` | `[]` | Extra `fangst-dl serve` flags, such as `--host`, `--connections` or `--enable qbittorrent`. |

@@ -14,7 +14,7 @@ The API listens on port 7740. The daemon does not serve the web app yet; until i
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `FANGST_API_KEY` | none, required | The first user's API key, at least 16 characters. It replaces the key from the previous start. |
+| `FANGST_API_KEY` | none, required | The first user's API key, at least 32 characters. It replaces the key from the previous start. |
 | `PUID`, `PGID` | `1000` | User and group the daemon runs as. Files in `/data` are handed to this user at start. `0` is refused. |
 | `TZ` | `Etc/UTC` | Time zone, as a tz database name such as `Europe/Copenhagen`. |
 | `command` | none | Extra `fangst-dl serve` flags, added after the container defaults. A secret named by a `--*-env` flag goes in `environment`. |

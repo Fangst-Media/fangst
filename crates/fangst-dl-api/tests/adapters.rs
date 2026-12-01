@@ -16,7 +16,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 // Placeholder only; never a real credential.
-const KEY: &str = "adapter-test-key-placeholder";
+const KEY: &str = "adapter-test-key-placeholder-0000";
 
 /// Takes `?key=`, lets `/open` through without one, and answers with the job count.
 struct Probe;
@@ -286,4 +286,21 @@ async fn adapters_are_not_mounted_unless_enabled() {
     let h = harness(&[], FetchLimits::default()).await;
     let (status, _) = call(&h.app, get(&format!("/api?key={KEY}"))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn adapter_key_guesses_share_the_native_rate_limit() {
+    let h = harness(&[Arc::new(Probe)], FetchLimits::default()).await;
+    // Default limits: five free failures, then the address waits.
+    for _ in 0..6 {
+        assert_eq!(call(&h.app, get("/api?key=nope")).await.1, "wrong");
+    }
+    let (status, _) = call(&h.app, get(&format!("/api?key={KEY}"))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = call(&h.app, get("/api/open")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "routes without a credential still answer"
+    );
 }

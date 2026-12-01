@@ -262,10 +262,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
             args.api_key_env
         )
     })?;
-    if api_key.len() < 16 {
+    if api_key.chars().count() < fangst_downloads::MIN_API_KEY_CHARS {
         bail!(
-            "the API key in {} must be at least 16 characters",
-            args.api_key_env
+            "the API key in {} must be at least {} characters; `openssl rand -hex 24` makes one",
+            args.api_key_env,
+            fangst_downloads::MIN_API_KEY_CHARS
         );
     }
     let defaults = fangst_core::defaults::Defaults::builtin()?;

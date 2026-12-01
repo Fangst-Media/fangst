@@ -52,6 +52,7 @@ pub(crate) struct Caller {
 
 pub(crate) async fn require_user(
     State(state): State<ApiState>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -63,6 +64,19 @@ pub(crate) async fn require_user(
     let cross_origin = matches!(credential, Some(Credential::Session(_)))
         && needs_same_origin(request.method(), request.uri())
         && !same_origin(request.headers(), request.uri());
+    let client = client(
+        connect.as_ref().map(|Extension(c)| c),
+        request.headers(),
+        &state.settings,
+    );
+    let presented = credential.is_some();
+    if presented && let Some(wait) = state.limiter.blocked(client, Instant::now()) {
+        return too_many(wait);
+    }
+    let session = match &credential {
+        Some(Credential::Session(token)) => Some(token.clone()),
+        _ => None,
+    };
     match identify(&state, credential).await {
         Ok(Some(_)) if cross_origin => error(
             StatusCode::FORBIDDEN,
@@ -72,12 +86,42 @@ pub(crate) async fn require_user(
             request.extensions_mut().insert(caller);
             next.run(request).await
         }
-        Ok(None) => error(
-            StatusCode::UNAUTHORIZED,
-            "missing or wrong X-Api-Key header or session",
-        ),
+        Ok(None) => {
+            if presented && let Err(e) = count_unknown(&state, client, session.as_deref()).await {
+                return internal(&e);
+            }
+            let mut response = error(
+                StatusCode::UNAUTHORIZED,
+                "missing or wrong X-Api-Key header or session",
+            );
+            if session.is_some() {
+                // Stops the browser sending a cookie that no longer opens anything.
+                response.headers_mut().insert(
+                    header::SET_COOKIE,
+                    set_cookie(&state.settings, "", Duration::ZERO),
+                );
+            }
+            response
+        }
         Err(e) => internal(&e),
     }
+}
+
+/// Counts a credential that matched nothing toward the client's rate limit. A session that
+/// existed and has ended is an old cookie, not a guess, and doesn't count.
+pub(crate) async fn count_unknown(
+    state: &ApiState,
+    client: IpAddr,
+    session: Option<&str>,
+) -> Result<(), QueueError> {
+    let known = match session {
+        Some(token) => state.auth.session_known(token).await?,
+        None => false,
+    };
+    if !known {
+        state.limiter.lookup_failed(client, Instant::now());
+    }
+    Ok(())
 }
 
 enum Credential {
@@ -200,7 +244,7 @@ pub(crate) fn client(
     crate::proxy::client_address(peer, headers, &settings.trusted_proxies)
 }
 
-fn too_many(wait: Duration) -> Response {
+pub(crate) fn too_many(wait: Duration) -> Response {
     // Round up so a client that waits exactly this long is let through.
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     let mut response = error(

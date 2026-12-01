@@ -99,3 +99,11 @@ secret manager around.
   locks them out, which is why per-username limits were turned down above. A right password takes
   back only its own attempt. All limits now live in `[auth]` of `defaults.toml` and `TUNING.md`.
   A breached-password check was considered and left out: it needs a network call at sign-in.
+- **Failed key and session lookups** count toward the same per-address limit as wrong
+  passwords, on the native API and on adapters. They are counted after the lookup, not before,
+  so a client's own parallel requests with a good key can't trip the limit. While an address
+  waits, any request from it that carries a key or cookie gets 429. A cookie whose session once
+  existed and has expired is not counted, and a cookie that opens nothing is cleared. Requests
+  with no credential at all are not counted.
+- **Longer environment key.** `FANGST_API_KEY` must be at least 32 characters (was 16), since a
+  person picks it and its length is all that guarantees its entropy.

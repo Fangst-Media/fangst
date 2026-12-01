@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-const KEY: &str = "test-key-123";
+const KEY: &str = "api-test-key-placeholder-32chars";
 
 struct Harness {
     service: Service,
