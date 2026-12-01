@@ -98,7 +98,23 @@ File types the `postproc-safety` post-processor refuses. A job fails, naming the
 
 ## `[auth]`
 
-Sign-in limits of the download daemon's API. Password attempts are counted per client address (IPv6 per /64) and per account name; API keys and session cookies that match nothing count toward the same per-address limit. All of it is kept in memory and starts over when the daemon restarts.
+Sessions and sign-in limits of the download daemon's API. Password attempts are counted per client address (IPv6 per /64) and per account name; API keys and session cookies that match nothing count toward the same per-address limit. All of it is kept in memory and starts over when the daemon restarts.
+
+### `session_lifetime_secs`
+
+How long a web sign-in (the session cookie, and a qBittorrent client's `SID`) lasts at most, however often it is used. After that you sign in again.
+
+- Default: `2592000` (30 days)
+- Range: 1 or more
+- Lower it on a daemon reachable from the internet or used from shared computers.
+
+### `session_idle_secs`
+
+How long a session may go unused before it ends. Every request with it starts the count again (to the minute), so a browser tab you keep using stays signed in until `session_lifetime_secs`, and one you forget about stops working after this long.
+
+- Default: `604800` (7 days)
+- Range: 1 or more; values above `session_lifetime_secs` have no effect
+- Lower it to end forgotten sessions sooner; a qBittorrent client polling the daemon keeps its session in use and is not affected.
 
 ### `login_free_attempts`
 

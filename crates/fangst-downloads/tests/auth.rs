@@ -7,6 +7,7 @@ use fangst_downloads::{Auth, ENVIRONMENT_KEY, Error, FIRST_USER, Secrets, Store}
 // Placeholders only; never real credentials.
 const PASSWORD: &str = "placeholder-password";
 const USENET_PASSWORD: &str = "usenet-placeholder-7f3a";
+const IDLE: Duration = Duration::from_hours(1);
 
 struct Setup {
     dir: tempfile::TempDir,
@@ -118,11 +119,11 @@ async fn auth_sessions_expire_and_end() {
     let user = auth.create_user("someone", Some(PASSWORD)).await.unwrap();
 
     let token = auth
-        .start_session(user.id, Duration::from_hours(1))
+        .start_session(user.id, Duration::from_hours(1), IDLE)
         .await
         .unwrap();
     assert_eq!(
-        auth.user_for_session(&token).await.unwrap(),
+        auth.user_for_session(&token, IDLE).await.unwrap(),
         Some(user.clone())
     );
     assert!(
@@ -130,20 +131,23 @@ async fn auth_sessions_expire_and_end() {
         "only a hash of the token is stored"
     );
     auth.end_session(&token).await.unwrap();
-    assert_eq!(auth.user_for_session(&token).await.unwrap(), None);
+    assert_eq!(auth.user_for_session(&token, IDLE).await.unwrap(), None);
 
-    let expired = auth.start_session(user.id, Duration::ZERO).await.unwrap();
-    assert_eq!(auth.user_for_session(&expired).await.unwrap(), None);
+    let expired = auth
+        .start_session(user.id, Duration::ZERO, IDLE)
+        .await
+        .unwrap();
+    assert_eq!(auth.user_for_session(&expired, IDLE).await.unwrap(), None);
 
     let token = auth
-        .start_session(user.id, Duration::from_hours(1))
+        .start_session(user.id, Duration::from_hours(1), IDLE)
         .await
         .unwrap();
     auth.set_password(user.id, "another-placeholder")
         .await
         .unwrap();
     assert_eq!(
-        auth.user_for_session(&token).await.unwrap(),
+        auth.user_for_session(&token, IDLE).await.unwrap(),
         None,
         "changing the password ends open sessions"
     );
@@ -204,20 +208,20 @@ async fn auth_changed_environment_key_ends_the_first_users_sessions() {
     let admin = auth.bootstrap("first-environment-key").await.unwrap();
     auth.set_password(admin.id, PASSWORD).await.unwrap();
     let session = auth
-        .start_session(admin.id, Duration::from_hours(1))
+        .start_session(admin.id, Duration::from_hours(1), IDLE)
         .await
         .unwrap();
 
     auth.bootstrap("first-environment-key").await.unwrap();
     assert_eq!(
-        auth.user_for_session(&session).await.unwrap(),
+        auth.user_for_session(&session, IDLE).await.unwrap(),
         Some(admin.clone()),
         "a restart with the same key keeps people signed in"
     );
 
     auth.bootstrap("rotated-environment-key").await.unwrap();
     assert_eq!(
-        auth.user_for_session(&session).await.unwrap(),
+        auth.user_for_session(&session, IDLE).await.unwrap(),
         None,
         "whoever held the old key may have opened that session"
     );
@@ -229,7 +233,7 @@ async fn auth_reset_finds_users_by_name_and_signs_them_out() {
     let auth = Auth::new(&s.store, s.key.clone()).await.unwrap();
     let user = auth.create_user("someone", Some(PASSWORD)).await.unwrap();
     let session = auth
-        .start_session(user.id, Duration::from_hours(1))
+        .start_session(user.id, Duration::from_hours(1), IDLE)
         .await
         .unwrap();
     assert_eq!(
@@ -238,7 +242,7 @@ async fn auth_reset_finds_users_by_name_and_signs_them_out() {
     );
     assert_eq!(auth.user_by_name("nobody").await.unwrap(), None);
     auth.end_sessions(user.id).await.unwrap();
-    assert_eq!(auth.user_for_session(&session).await.unwrap(), None);
+    assert_eq!(auth.user_for_session(&session, IDLE).await.unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -271,5 +275,48 @@ async fn auth_password_checks_past_the_limit_are_refused_not_queued() {
     assert!(
         auth.login("someone", PASSWORD).await.unwrap().is_some(),
         "slots come back once checks finish"
+    );
+}
+
+#[tokio::test]
+async fn auth_unused_sessions_end_and_used_ones_stay_open() {
+    let s = setup().await;
+    let auth = Auth::new(&s.store, s.key.clone()).await.unwrap();
+    let user = auth.create_user("someone", Some(PASSWORD)).await.unwrap();
+    let token = auth
+        .start_session(user.id, Duration::from_hours(24), IDLE)
+        .await
+        .unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        s.dir.path().join("downloads.db").display()
+    ))
+    .await
+    .unwrap();
+    // As if the session was last used two hours ago.
+    sqlx::query("UPDATE sessions SET last_seen_at = last_seen_at - 7200")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        auth.user_for_session(&token, Duration::from_hours(1))
+            .await
+            .unwrap(),
+        None,
+        "unused for longer than the idle limit"
+    );
+    assert_eq!(
+        auth.user_for_session(&token, Duration::from_hours(3))
+            .await
+            .unwrap(),
+        Some(user.clone())
+    );
+    assert_eq!(
+        auth.user_for_session(&token, Duration::from_hours(1))
+            .await
+            .unwrap(),
+        Some(user),
+        "using the session pushed the idle limit out"
     );
 }

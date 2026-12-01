@@ -65,7 +65,10 @@ impl utoipa::Modify for ApiKeyScheme {
         );
         components.add_security_scheme(
             "session",
-            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(auth::SESSION_COOKIE))),
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                auth::SESSION_COOKIE,
+                "Set by /api/v1/auth/login. Named `__Host-fangst_session` when the daemon runs with `--secure-cookie`.",
+            ))),
         );
     }
 }

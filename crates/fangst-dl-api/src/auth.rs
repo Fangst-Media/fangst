@@ -19,26 +19,51 @@ use crate::{ApiError, ApiState, busy, error, internal};
 use ipnet::IpNet;
 
 pub(crate) const SESSION_COOKIE: &str = "fangst_session";
+/// The cookie's name with `--secure-cookie`. Browsers only accept a `__Host-` cookie that is
+/// `Secure`, has `Path=/` and no `Domain`, so a sibling subdomain can't set or overwrite it.
+pub(crate) const HOST_SESSION_COOKIE: &str = "__Host-fangst_session";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSettings {
+    /// How long a session lasts at most, however often it is used.
     pub session_lifetime: Duration,
-    /// Mark the session cookie `Secure`. Turn on when the daemon is only reached over HTTPS;
-    /// browsers then refuse to send the cookie over plain HTTP.
+    /// How long a session may go unused before it ends.
+    pub session_idle: Duration,
+    /// Mark the session cookie `Secure` and name it `__Host-fangst_session`. Turn on when the
+    /// daemon is only reached over HTTPS; browsers then refuse to send the cookie over plain HTTP.
     pub secure_cookie: bool,
     pub login: LoginLimits,
     /// Reverse proxies whose `X-Forwarded-For` is believed. Empty: every caller is the TCP peer.
     pub trusted_proxies: Vec<IpNet>,
 }
 
-impl Default for AuthSettings {
-    fn default() -> Self {
+impl From<&fangst_core::defaults::Auth> for AuthSettings {
+    fn from(d: &fangst_core::defaults::Auth) -> Self {
         Self {
-            // A month keeps a home server's browser signed in without asking every week.
-            session_lifetime: Duration::from_hours(30 * 24),
+            session_lifetime: Duration::from_secs(d.session_lifetime_secs),
+            session_idle: Duration::from_secs(d.session_idle_secs),
             secure_cookie: false,
-            login: LoginLimits::default(),
+            login: LoginLimits::from(d),
             trusted_proxies: Vec::new(),
+        }
+    }
+}
+
+impl Default for AuthSettings {
+    /// The values in the built-in `defaults.toml`, over plain HTTP with no trusted proxies.
+    fn default() -> Self {
+        let defaults = fangst_core::defaults::Defaults::builtin()
+            .expect("the built-in defaults parse; fangst-core's tests check it");
+        Self::from(&defaults.auth)
+    }
+}
+
+impl AuthSettings {
+    pub(crate) fn cookie_name(&self) -> &'static str {
+        if self.secure_cookie {
+            HOST_SESSION_COOKIE
+        } else {
+            SESSION_COOKIE
         }
     }
 }
@@ -56,7 +81,7 @@ pub(crate) async fn require_user(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let credential = credential(&request);
+    let credential = credential(&request, &state.settings);
     // SameSite=Strict stops other sites, but not other origins on the same site: another port on
     // this host, or a sibling subdomain such as another app behind the same domain. Those can
     // send the cookie, so a cookie may only change state, or open the event stream, when the
@@ -129,7 +154,7 @@ enum Credential {
     Session(String),
 }
 
-fn credential(request: &Request) -> Option<Credential> {
+fn credential(request: &Request, settings: &AuthSettings) -> Option<Credential> {
     let header = request
         .headers()
         .get("x-api-key")
@@ -147,7 +172,7 @@ fn credential(request: &Request) -> Option<Credential> {
     header
         .or(query)
         .map(Credential::ApiKey)
-        .or_else(|| session_cookie(request.headers()).map(Credential::Session))
+        .or_else(|| session_cookie(request.headers(), settings).map(Credential::Session))
 }
 
 async fn identify(
@@ -161,16 +186,14 @@ async fn identify(
                 session: None,
             }))
         }
-        Some(Credential::Session(token)) => {
-            Ok(state
-                .auth
-                .user_for_session(&token)
-                .await?
-                .map(|user| Caller {
-                    user,
-                    session: Some(token),
-                }))
-        }
+        Some(Credential::Session(token)) => Ok(state
+            .auth
+            .user_for_session(&token, state.settings.session_idle)
+            .await?
+            .map(|user| Caller {
+                user,
+                session: Some(token),
+            })),
         None => Ok(None),
     }
 }
@@ -208,7 +231,8 @@ fn same_origin(headers: &HeaderMap, uri: &Uri) -> bool {
     target.is_some_and(|target| target.eq_ignore_ascii_case(origin_authority))
 }
 
-fn session_cookie(headers: &HeaderMap) -> Option<String> {
+fn session_cookie(headers: &HeaderMap, settings: &AuthSettings) -> Option<String> {
+    let wanted = settings.cookie_name();
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -216,7 +240,7 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
         .flat_map(|v| v.split(';'))
         .find_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
-            (name == SESSION_COOKIE && !value.is_empty()).then(|| value.to_owned())
+            (name == wanted && !value.is_empty()).then(|| value.to_owned())
         })
 }
 
@@ -227,7 +251,8 @@ fn set_cookie(settings: &AuthSettings, token: &str, max_age: Duration) -> Header
         ""
     };
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        settings.cookie_name(),
         max_age.as_secs()
     ))
     .expect("cookie is ASCII")
@@ -327,7 +352,11 @@ pub(crate) async fn login(
         .succeeded(client, &body.username, Instant::now());
     let token = match state
         .auth
-        .start_session(user.id, state.settings.session_lifetime)
+        .start_session(
+            user.id,
+            state.settings.session_lifetime,
+            state.settings.session_idle,
+        )
         .await
     {
         Ok(token) => token,
@@ -354,7 +383,7 @@ pub(crate) async fn login(
     responses((status = 204))
 )]
 pub(crate) async fn logout(State(state): State<ApiState>, headers: HeaderMap) -> Response {
-    if let Some(token) = session_cookie(&headers)
+    if let Some(token) = session_cookie(&headers, &state.settings)
         && let Err(e) = state.auth.end_session(&token).await
     {
         return internal(&e);
@@ -446,7 +475,11 @@ pub(crate) async fn change_password(
     if caller.session.is_some() {
         match state
             .auth
-            .start_session(user_id, state.settings.session_lifetime)
+            .start_session(
+                user_id,
+                state.settings.session_lifetime,
+                state.settings.session_idle,
+            )
             .await
         {
             Ok(token) => {

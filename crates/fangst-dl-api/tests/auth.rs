@@ -742,3 +742,64 @@ async fn auth_an_ended_session_cookie_is_not_counted_as_a_guess() {
     .await;
     assert_eq!(key.status, StatusCode::OK, "{}", key.body);
 }
+
+#[tokio::test]
+async fn auth_secure_cookie_is_host_only() {
+    let h = harness_with(4, |s| s.secure_cookie = true).await;
+    set_first_password(&h).await;
+    let set_cookie = login(&h, "admin", PASSWORD, "192.0.2.1:1")
+        .await
+        .set_cookie
+        .unwrap();
+    assert!(
+        set_cookie.starts_with("__Host-fangst_session="),
+        "{set_cookie}"
+    );
+    for attribute in ["Secure", "Path=/", "HttpOnly", "SameSite=Strict"] {
+        assert!(set_cookie.contains(attribute), "{set_cookie}");
+    }
+    assert!(!set_cookie.contains("Domain"), "{set_cookie}");
+
+    let cookie = cookie_pair(&set_cookie);
+    let me = |cookie: String| {
+        let h = &h;
+        async move {
+            send(
+                h,
+                "GET",
+                "/api/v1/auth/me",
+                Call {
+                    cookie: Some(&cookie),
+                    ..Call::default()
+                },
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(me(cookie.clone()).await, StatusCode::OK);
+    let token = cookie.split_once('=').unwrap().1;
+    assert_eq!(
+        me(format!("fangst_session={token}")).await,
+        StatusCode::UNAUTHORIZED,
+        "the unprefixed name, which a sibling subdomain could set, is not read"
+    );
+
+    let out = send(
+        &h,
+        "POST",
+        "/api/v1/auth/logout",
+        Call {
+            cookie: Some(&cookie),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert!(
+        out.set_cookie
+            .unwrap()
+            .starts_with("__Host-fangst_session=;"),
+        "logout clears the same cookie"
+    );
+    assert_eq!(me(cookie).await, StatusCode::UNAUTHORIZED);
+}

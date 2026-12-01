@@ -1289,7 +1289,8 @@
       "session": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "fangst_session"
+        "name": "fangst_session",
+        "description": "Set by /api/v1/auth/login. Named `__Host-fangst_session` when the daemon runs with `--secure-cookie`."
       }
     }
   },

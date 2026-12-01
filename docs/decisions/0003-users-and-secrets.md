@@ -107,3 +107,13 @@ secret manager around.
   with no credential at all are not counted.
 - **Longer environment key.** `FANGST_API_KEY` must be at least 32 characters (was 16), since a
   person picks it and its length is all that guarantees its entropy.
+- **Cookie scope.** With `--secure-cookie` the cookie is named `__Host-fangst_session`, which
+  browsers only accept with `Secure`, `Path=/` and no `Domain`, so a sibling subdomain can't plant
+  or overwrite it; only that name is read then. Cookies ignore ports, with or without the prefix:
+  any other service on the same host name receives `fangst_session` too, and a compromised one
+  could read it. The origin check above stops such a service from using the cookie in a browser,
+  not from copying it server side. Running the daemon on a host name of its own avoids this.
+- **Idle timeout.** Sessions also end after `auth.session_idle_secs` (7 days) without use, on top
+  of the 30-day lifetime (`auth.session_lifetime_secs`). Migration `0007_session_idle.sql` adds
+  `sessions.last_seen_at`; a lookup moves it forward at most once a minute, so reads don't each
+  become a database write.

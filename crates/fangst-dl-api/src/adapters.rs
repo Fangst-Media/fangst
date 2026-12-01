@@ -373,7 +373,10 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
         Credential::Missing => return into_response(adapter.rejected(&request, true)),
         Credential::ApiKey(key) => state.auth.user_for_api_key(&key).await.map(|u| u.map(drop)),
         Credential::Session(token) => {
-            let user = state.auth.user_for_session(&token).await;
+            let user = state
+                .auth
+                .user_for_session(&token, state.settings.session_idle)
+                .await;
             session = Some(token);
             user.map(|u| u.map(drop))
         }
@@ -432,7 +435,10 @@ async fn login(
     };
     state.limiter.succeeded(client, username, now());
     let lifetime = state.settings.session_lifetime;
-    let session = state.auth.start_session(user.id, lifetime).await?;
+    let session = state
+        .auth
+        .start_session(user.id, lifetime, state.settings.session_idle)
+        .await?;
     Ok(LoginOutcome::Accepted {
         session,
         lifetime_secs: lifetime.as_secs(),

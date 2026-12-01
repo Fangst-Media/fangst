@@ -275,41 +275,71 @@ impl Auth {
         .await?)
     }
 
-    /// Opens a session and returns its token. Expired sessions are cleared at the same time.
+    /// Opens a session and returns its token. Sessions past their lifetime or unused for `idle`
+    /// are cleared at the same time.
     ///
     /// # Errors
     /// When the random source or the database write fails.
-    pub async fn start_session(&self, user_id: i64, lifetime: Duration) -> Result<String, Error> {
+    pub async fn start_session(
+        &self,
+        user_id: i64,
+        lifetime: Duration,
+        idle: Duration,
+    ) -> Result<String, Error> {
         let token = secret::random_token()?;
         let now = now();
-        let expires = now.saturating_add(i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX));
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        let expires = now.saturating_add(secs(lifetime));
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?")
             .bind(now)
+            .bind(now.saturating_sub(secs(idle)))
             .execute(&self.pool)
             .await?;
         sqlx::query(
-            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(secret::sha256_hex(token.as_bytes()))
         .bind(user_id)
         .bind(now)
         .bind(expires)
+        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(token)
     }
 
+    /// The session's user, unless it is past its lifetime or went unused for `idle`. Using it
+    /// pushes the idle limit out again.
+    ///
     /// # Errors
-    /// When the database read fails.
-    pub async fn user_for_session(&self, token: &str) -> Result<Option<User>, Error> {
-        Ok(sqlx::query_as(
+    /// When the database read or write fails.
+    pub async fn user_for_session(
+        &self,
+        token: &str,
+        idle: Duration,
+    ) -> Result<Option<User>, Error> {
+        let hash = secret::sha256_hex(token.as_bytes());
+        let now = now();
+        let user: Option<User> = sqlx::query_as(
             "SELECT users.id, users.username FROM sessions JOIN users ON users.id = sessions.user_id
-             WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
+             WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND sessions.last_seen_at > ?",
         )
-        .bind(secret::sha256_hex(token.as_bytes()))
-        .bind(now())
+        .bind(&hash)
+        .bind(now)
+        .bind(now.saturating_sub(secs(idle)))
         .fetch_optional(&self.pool)
-        .await?)
+        .await?;
+        if user.is_some() {
+            sqlx::query(
+                "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND last_seen_at <= ?",
+            )
+            .bind(now)
+            .bind(&hash)
+            .bind(now.saturating_sub(SESSION_TOUCH_SECS))
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(user)
     }
 
     /// True when `token` belongs to a stored session, also one that has ended but not yet been
@@ -334,6 +364,14 @@ impl Auth {
             .await?;
         Ok(())
     }
+}
+
+/// The idle limit is kept to the minute: writing the time on every request would turn each API
+/// call, several a second from an open web page, into a database write.
+const SESSION_TOUCH_SECS: i64 = 60;
+
+fn secs(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
 fn api_key_context(user_id: i64, name: &str) -> String {

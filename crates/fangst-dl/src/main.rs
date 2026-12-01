@@ -124,7 +124,9 @@ struct ServeArgs {
     /// Turn on an optional provider (post-processor, notifier, API adapter) by its id. Repeatable.
     #[arg(long = "enable", value_name = "ID")]
     enabled_providers: Vec<String>,
-    /// Mark the session cookie Secure; use when the API is only reached over HTTPS.
+    /// Mark the session cookie Secure and name it `__Host-fangst_session`; use when the API is
+    /// only reached over HTTPS. Cookies ignore ports either way: any other service on the same
+    /// host name gets the cookie too, so run the daemon on a host name of its own.
     #[arg(long)]
     secure_cookie: bool,
     /// Address or network (`10.0.0.2`, `172.16.0.0/12`) of a reverse proxy in front of the daemon.
@@ -327,8 +329,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     let settings = fangst_dl_api::AuthSettings {
         secure_cookie: args.secure_cookie,
         trusted_proxies: args.trusted_proxies.clone(),
-        login: fangst_dl_api::LoginLimits::from(&defaults.auth),
-        ..fangst_dl_api::AuthSettings::default()
+        ..fangst_dl_api::AuthSettings::from(&defaults.auth)
     };
     let app = fangst_dl_api::router_with_adapters(
         service.clone(),

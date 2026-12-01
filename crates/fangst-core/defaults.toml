@@ -35,6 +35,10 @@ delete_archives = true
 blocked_extensions = ["exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"]
 
 [auth]
+# Seconds a session lasts at most, however often it is used (30 days).
+session_lifetime_secs = 2592000
+# Seconds a session may go unused before it ends; every use starts the count again (7 days).
+session_idle_secs = 604800
 # Failed sign-ins (or unmatched keys and sessions) from one address before it must wait.
 login_free_attempts = 5
 # Seconds of the first wait; it doubles with every further failure.

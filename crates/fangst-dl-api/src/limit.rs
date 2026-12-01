@@ -53,9 +53,7 @@ impl From<&fangst_core::defaults::Auth> for LoginLimits {
 impl Default for LoginLimits {
     /// The values in the built-in `defaults.toml`.
     fn default() -> Self {
-        let defaults = fangst_core::defaults::Defaults::builtin()
-            .expect("the built-in defaults parse; fangst-core's tests check it");
-        Self::from(&defaults.auth)
+        crate::AuthSettings::default().login
     }
 }
 
