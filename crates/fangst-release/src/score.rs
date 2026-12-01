@@ -1,7 +1,8 @@
 use crate::{AudioCodec, Hdr, ParsedRelease, Resolution, Source, Tier};
 
 /// Resolution up to 40, source up to 25 (a remux always gets 25), group tier up to 20, audio up
-/// to 10, HDR up to 5, plus 2 for PROPER and 1 for REPACK. The maximum is 103, not 100.
+/// to 10, HDR up to 5, plus 2 for PROPER and 1 for REPACK. The parts add up to 103, so the sum
+/// is capped at 100 to keep the documented range of 0 to 100.
 #[must_use]
 pub fn quality_score(release: &ParsedRelease) -> u8 {
     let resolution = match release.resolution {
@@ -47,13 +48,14 @@ pub fn quality_score(release: &ParsedRelease) -> u8 {
         Some(Hdr::Hlg) => 2,
         None => 0,
     };
-    resolution
+    let sum = resolution
         + source
         + tier
         + audio
         + hdr
         + if release.proper { 2 } else { 0 }
-        + u8::from(release.repack)
+        + u8::from(release.repack);
+    sum.min(100)
 }
 
 #[cfg(test)]
@@ -61,7 +63,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_best_possible_release_scores_103() {
+    fn the_best_possible_release_scores_100() {
         let best = ParsedRelease {
             resolution: Some(Resolution::P2160),
             is_remux: true,
@@ -72,6 +74,6 @@ mod tests {
             repack: true,
             ..ParsedRelease::default()
         };
-        assert_eq!(quality_score(&best), 103);
+        assert_eq!(quality_score(&best), 100);
     }
 }

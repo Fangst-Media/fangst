@@ -2,10 +2,10 @@
 //!
 //! [`parse`] reads a scene or P2P release name such as `Dune.2021.2160p.WEB-DL.DDP5.1.Atmos.DV.HEVC-GROUP`
 //! into a title, year, season and episode, resolution, source, codecs, HDR format, release group,
-//! streaming service and a 0 to 103 quality score.
+//! streaming service and a 0 to 100 quality score.
 //!
-//! The rules match the TypeScript parser this crate replaces, checked against the fixtures in
-//! `fixtures/release-names/`. Matching uses ASCII semantics throughout (word boundaries, digits,
+//! The rules started as a port of the TypeScript parser this crate replaces and are checked
+//! against the fixtures in `fixtures/release-names/`. Matching uses ASCII semantics throughout (word boundaries, digits,
 //! case folding), the way the JavaScript patterns behaved, so `Café2021` still yields the year 2021.
 //! Release group tiers and streaming-service patterns come from the Dictionarry database.
 
@@ -61,10 +61,11 @@ impl Resolution {
 pub enum Source {
     /// Also `BDRip` and `BRRip`.
     Bluray,
+    /// Also a bare `WEB` after the title.
     WebDl,
     WebRip,
     Hdtv,
-    /// Only `DVDRip`; a bare `DVD` is not recognised.
+    /// Also a bare `DVD` after the title.
     Dvd,
 }
 
@@ -72,10 +73,10 @@ impl Source {
     fn from_token(t: &[u8]) -> Option<Self> {
         match t {
             b"bluray" | b"bdrip" | b"brrip" => Some(Self::Bluray),
-            b"webdl" => Some(Self::WebDl),
+            b"webdl" | b"web" => Some(Self::WebDl),
             b"webrip" => Some(Self::WebRip),
             b"hdtv" => Some(Self::Hdtv),
-            b"dvdrip" => Some(Self::Dvd),
+            b"dvdrip" | b"dvd" => Some(Self::Dvd),
             _ => None,
         }
     }
@@ -249,6 +250,7 @@ pub(crate) fn ascii_regex(pattern: &str) -> Regex {
 struct Patterns {
     resolution: Regex,
     source: Regex,
+    bare_source: Regex,
     remux: Regex,
     video_codec: Regex,
     atmos: Regex,
@@ -265,17 +267,24 @@ struct Patterns {
 static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     resolution: ascii_regex(r"\b(2160p|1080p|720p|480p)\b"),
     source: ascii_regex(r"\b(blu-?ray|web-?dl|web-?rip|hdtv|dvd-?rip|bdrip|brrip)\b"),
+    // Titles use these words too (`Charlottes.Web`), so they only count after the title.
+    bare_source: ascii_regex(r"\b(web|dvd)\b"),
     remux: ascii_regex(r"\bremux\b"),
     video_codec: ascii_regex(r"\b(x265|x\.?264|hevc|h\.?265|h\.?264|av1|xvid)\b"),
     atmos: ascii_regex(r"\batmos\b"),
-    audio_codec: ascii_regex(r"\b(truehd|dts-?x|dts-?hd(?:\s*ma)?|dts|ddp|dd|flac|aac|ac3|opus)\b"),
-    hdr: ascii_regex(r"\b(dv|dovi|dolby[- ]?vision|hdr10\+|hdr10|hdr|hlg)\b"),
+    // Channel counts are often glued on, as in `DDP5.1` or `AAC2.0`.
+    audio_codec: ascii_regex(
+        r"\b(truehd|dts-?x|dts-?hd(?:\s*ma)?|dts|ddp|dd|flac|aac|ac3|opus)(?:\d\.\d)?\b",
+    ),
+    // A `+` followed by a separator has no word boundary after it, so `HDR10+` ends at the `+`.
+    hdr: ascii_regex(r"\b(hdr10\+|(?:dv|dovi|dolby[-. ]?vision|hdr10|hdr|hlg)\b)"),
     year: ascii_regex(r"\b(19\d{2}|20\d{2})\b"),
-    season_episode: ascii_regex(r"\bs(\d{1,2})e(\d{1,2})\b"),
-    season_only: ascii_regex(r"\bs(\d{1,2})\b"),
+    season_episode: ascii_regex(r"\bs(\d{1,3})e(\d{1,2})\b"),
+    season_only: ascii_regex(r"\bs(\d{1,3})\b"),
     // `[^\n\r]` stands in for JavaScript's `.`, which stops at both line endings.
     release_group: ascii_regex(r"-([a-z0-9]+)(?:\[[^\n\r]*?\])?$"),
-    proper: ascii_regex(r"\b(proper|real)\b"),
+    // Scene tags `REAL` in capitals; any other case is a word in the title, as in `The.Real.World`.
+    proper: ascii_regex(r"\b(?:proper|(?-i:REAL))\b"),
     repack: ascii_regex(r"\brepack\b"),
 });
 
@@ -283,18 +292,38 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
 /// `bluray` map to the same variant.
 fn token(re: &Regex, haystack: &[u8], strip: &[u8]) -> Option<Vec<u8>> {
     let group = re.captures(haystack)?.get(1)?;
-    Some(
-        group
-            .as_bytes()
-            .iter()
-            .filter(|b| !strip.contains(b))
-            .map(u8::to_ascii_lowercase)
-            .collect(),
-    )
+    Some(normalize_token(group.as_bytes(), strip))
+}
+
+fn normalize_token(bytes: &[u8], strip: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .filter(|b| !strip.contains(b))
+        .map(u8::to_ascii_lowercase)
+        .collect()
 }
 
 fn number<T: std::str::FromStr>(bytes: &[u8]) -> Option<T> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// Season, episode and where the marker starts. `SxxExx` wins over a bare `Sxx`.
+fn season_and_episode(p: &Patterns, h: &[u8]) -> (Option<u8>, Option<u8>, Option<usize>) {
+    if let Some(c) = p.season_episode.captures(h) {
+        return (
+            c.get(1).and_then(|m| number(m.as_bytes())),
+            c.get(2).and_then(|m| number(m.as_bytes())),
+            c.get(0).map(|m| m.start()),
+        );
+    }
+    match p.season_only.captures(h) {
+        Some(c) => (
+            c.get(1).and_then(|m| number(m.as_bytes())),
+            None,
+            c.get(0).map(|m| m.start()),
+        ),
+        None => (None, None, None),
+    }
 }
 
 #[must_use]
@@ -303,8 +332,11 @@ pub fn parse(name: &str) -> ParsedRelease {
     let normalized = name.replace('_', ".");
     let h = normalized.as_bytes();
 
-    let resolution = token(&p.resolution, h, b"").and_then(|t| Resolution::from_token(&t));
-    let source = token(&p.source, h, b".-").and_then(|t| Source::from_token(&t));
+    let resolution_match = p.resolution.captures(h);
+    let resolution = resolution_match
+        .as_ref()
+        .and_then(|c| Resolution::from_token(&c.get(1)?.as_bytes().to_ascii_lowercase()));
+    let source_match = p.source.find(h);
     let video_codec = token(&p.video_codec, h, b".").and_then(|t| VideoCodec::from_token(&t));
     // Atmos rides on top of TrueHD or DD+, so it is checked before the codec it travels with.
     let audio_codec = if p.atmos.is_match(h) {
@@ -312,26 +344,49 @@ pub fn parse(name: &str) -> ParsedRelease {
     } else {
         token(&p.audio_codec, h, b".- \t\n\x0b\x0c\r").and_then(|t| AudioCodec::from_token(&t))
     };
-    let hdr = token(&p.hdr, h, b"- ").and_then(|t| Hdr::from_token(&t));
+    let hdr = token(&p.hdr, h, b"-. ").and_then(|t| Hdr::from_token(&t));
 
-    let year_match = p.year.captures(h);
-    let year = year_match
-        .as_ref()
-        .and_then(|c| number(c.get(1)?.as_bytes()));
+    let (season, episode, season_start) = season_and_episode(p, h);
 
-    let se_match = p.season_episode.captures(h);
-    let (season, episode) = match &se_match {
-        Some(c) => (
-            c.get(1).and_then(|m| number(m.as_bytes())),
-            c.get(2).and_then(|m| number(m.as_bytes())),
-        ),
-        None => (
-            p.season_only
-                .captures(h)
-                .and_then(|c| number(c.get(1)?.as_bytes())),
-            None,
-        ),
-    };
+    // Where the release details begin. A year inside the title (`Blade.Runner.2049.2017`) comes
+    // before the release year, so the release year is the last one before this point.
+    let details_start = [
+        season_start,
+        resolution_match.and_then(|c| c.get(0)).map(|m| m.start()),
+        source_match.map(|m| m.start()),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .unwrap_or(h.len());
+    // A year at the very start is the title, as in `1917.2019` or `2001.A.Space.Odyssey.1968`.
+    let years: Vec<_> = p.year.find_iter(h).filter(|m| m.start() > 0).collect();
+    let year_match = years
+        .iter()
+        .rev()
+        .find(|m| m.start() < details_start)
+        .or_else(|| years.first());
+    let year = year_match.and_then(|m| number(m.as_bytes()));
+
+    // An episode marker at the very start leaves an empty title: a show name can't follow it.
+    let title_end = [year_match.map(regex::bytes::Match::start), season_start]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(normalized.len());
+    let title = normalized
+        .get(..title_end)
+        .unwrap_or(&normalized)
+        .replace('.', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let source = source_match
+        .and_then(|m| Source::from_token(&normalize_token(m.as_bytes(), b".-")))
+        .or_else(|| {
+            token(&p.bare_source, h.get(title_end..)?, b"").and_then(|t| Source::from_token(&t))
+        });
 
     let release_group = p
         .release_group
@@ -347,26 +402,6 @@ pub fn parse(name: &str) -> ParsedRelease {
         };
         release_group_tier(group, resolution.map(Resolution::as_str), tier_source)
     });
-
-    // A marker at the very start never ends the title, so a name like `1917.2019...` keeps a
-    // title. A season without an episode (`S02`) never ends it either; both mirror the old parser.
-    let title_end = [
-        year_match.and_then(|c| c.get(0)),
-        se_match.and_then(|c| c.get(0)),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|m| m.start())
-    .filter(|&start| start > 0)
-    .min()
-    .unwrap_or(normalized.len());
-    let title = normalized
-        .get(..title_end)
-        .unwrap_or(&normalized)
-        .replace('.', " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
 
     let mut parsed = ParsedRelease {
         title,
@@ -395,16 +430,140 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_year_at_the_start_stays_in_the_title() {
-        let parsed = parse("1917.2019.1080p.BluRay.x264-GROUP");
-        assert_eq!(parsed.year, Some(1917));
-        assert!(parsed.title.starts_with("1917 2019"));
+    fn channel_counts_glued_to_dolby_digital_are_audio() {
+        assert_eq!(
+            parse("Show.S01E01.WEB-DL.DD5.1.x264-GROUP").audio_codec,
+            Some(AudioCodec::Dd)
+        );
+        assert_eq!(
+            parse("Movie.2024.WEB-DL.DDP5.1-GROUP").audio_codec,
+            Some(AudioCodec::Ddp)
+        );
+        assert_eq!(
+            parse("Movie.2024.WEB-DL.AAC2.0.H.264-GROUP").audio_codec,
+            Some(AudioCodec::Aac)
+        );
+        assert_eq!(
+            parse("Movie.2024.WEB-DL.DD.5.1-GROUP").audio_codec,
+            Some(AudioCodec::Dd)
+        );
+        assert_eq!(parse("Odd.Movie.2024.1080p.BluRay-GROUP").audio_codec, None);
     }
 
     #[test]
-    fn three_digit_seasons_are_not_episodes() {
+    fn hdr10_plus_before_a_dot_is_hdr10_plus() {
+        assert_eq!(
+            parse("Movie.2023.2160p.WEB-DL.HDR10+.DDP5.1.HEVC-GROUP").hdr,
+            Some(Hdr::Hdr10Plus)
+        );
+        assert_eq!(
+            parse("Movie.2023.2160p.WEB-DL.HDR10+").hdr,
+            Some(Hdr::Hdr10Plus)
+        );
+        assert_eq!(
+            parse("Movie.2023.2160p.WEB-DL.HDR10.HEVC-GROUP").hdr,
+            Some(Hdr::Hdr10)
+        );
+    }
+
+    #[test]
+    fn dotted_dolby_vision_is_dolby_vision() {
+        assert_eq!(
+            parse("Movie.2023.2160p.WEB-DL.Dolby.Vision.HEVC-GROUP").hdr,
+            Some(Hdr::DolbyVision)
+        );
+        assert_eq!(
+            parse("Movie_2023_2160p_Dolby_Vision_HEVC-GROUP").hdr,
+            Some(Hdr::DolbyVision)
+        );
+    }
+
+    #[test]
+    fn plus_services_before_a_dot_are_detected() {
+        let service = |name| parse(name).streaming_service;
+        assert_eq!(
+            service("Movie.2022.1080p.Apple TV+.WEB-DL.x264-GROUP").as_deref(),
+            Some("ATVP")
+        );
+        assert_eq!(
+            service("Movie.2022.1080p.Disney+.WEB-DL.x264-GROUP").as_deref(),
+            Some("DSNP")
+        );
+    }
+
+    #[test]
+    fn real_in_a_title_is_not_proper() {
+        assert!(!parse("The.Real.World.S01E01.480p.HDTV.x264-GROUP").proper);
+        assert!(parse("Movie.2023.REAL.1080p.WEB-DL.x264-GROUP").proper);
+        assert!(parse("Movie.2023.1080p.Proper.WEB-DL.x264-GROUP").proper);
+    }
+
+    #[test]
+    fn a_year_at_the_start_is_part_of_the_title() {
+        let odyssey = parse("2001.A.Space.Odyssey.1968.1080p.BluRay.x264-GROUP");
+        assert_eq!(
+            (odyssey.title.as_str(), odyssey.year),
+            ("2001 A Space Odyssey", Some(1968))
+        );
+        let war = parse("1917.2019.1080p.BluRay.x264-GROUP");
+        assert_eq!((war.title.as_str(), war.year), ("1917", Some(2019)));
+        let alone = parse("2012.1080p.BluRay.x264-GROUP");
+        assert_eq!(
+            (alone.title.as_str(), alone.year),
+            ("2012 1080p BluRay x264-GROUP", None)
+        );
+    }
+
+    #[test]
+    fn an_episode_marker_at_the_start_leaves_no_title() {
+        let parsed = parse("S01E01.720p.HDTV.x264-GROUP");
+        assert_eq!(
+            (parsed.title.as_str(), parsed.season, parsed.episode),
+            ("", Some(1), Some(1))
+        );
+    }
+
+    #[test]
+    fn a_season_without_an_episode_ends_the_title() {
+        let parsed = parse("Show.Name.S02.1080p.BluRay.x264-GROUP");
+        assert_eq!(
+            (parsed.title.as_str(), parsed.season),
+            ("Show Name", Some(2))
+        );
+    }
+
+    #[test]
+    fn the_year_is_the_last_one_before_the_release_details() {
+        let parsed = parse("Blade.Runner.2049.2017.2160p.BluRay.x265-GROUP");
+        assert_eq!(
+            (parsed.title.as_str(), parsed.year),
+            ("Blade Runner 2049", Some(2017))
+        );
+        let show = parse("Show.2010.S01E01.Flashback.To.1999.720p.HDTV.x264-GROUP");
+        assert_eq!((show.title.as_str(), show.year), ("Show", Some(2010)));
+    }
+
+    #[test]
+    fn bare_dvd_and_web_are_sources() {
+        assert_eq!(parse("Movie.2003.DVD.x264-GROUP").source, Some(Source::Dvd));
+        assert_eq!(
+            parse("Movie.2023.1080p.WEB.H264-GROUP").source,
+            Some(Source::WebDl)
+        );
+        assert_eq!(
+            parse("Charlottes.Web.2006.1080p.BluRay.x264-GROUP").source,
+            Some(Source::Bluray)
+        );
+        assert_eq!(parse("Charlottes.Web.2006.1080p.x264-GROUP").source, None);
+    }
+
+    #[test]
+    fn three_digit_seasons_are_seasons() {
         let parsed = parse("Show.S100E01.720p.HDTV.x264-GROUP");
-        assert_eq!((parsed.season, parsed.episode), (None, None));
+        assert_eq!(
+            (parsed.title.as_str(), parsed.season, parsed.episode),
+            ("Show", Some(100), Some(1))
+        );
     }
 
     #[test]
