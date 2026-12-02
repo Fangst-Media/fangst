@@ -1709,5 +1709,106 @@
       "repack": true,
       "qualityScore": 100
     }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.1080p.WEB.H264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webdl",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 45
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Show.S01E05.Caught.in.the.Web.1080p.x264-GROUP",
+    "expected": {
+      "title": "Show",
+      "resolution": "1080p",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "season": 1,
+      "episode": 5,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 30
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2023.1080p.WEB.Rip.x264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webrip",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2023,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 40
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "THE.REAL.WORLD.S01E01.480p.HDTV.x264-GROUP",
+    "expected": {
+      "title": "THE REAL WORLD",
+      "resolution": "480p",
+      "source": "hdtv",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "season": 1,
+      "episode": 1,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 10
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2023.real.repack.1080p.WEB-DL.x264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webdl",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2023,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": true,
+      "repack": true,
+      "qualityScore": 48
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "2012.1080p.BluRay.x264-GROUP",
+    "expected": {
+      "title": "2012",
+      "resolution": "1080p",
+      "source": "bluray",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 50
+    }
   }
 ]

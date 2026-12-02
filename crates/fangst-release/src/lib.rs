@@ -261,12 +261,13 @@ struct Patterns {
     season_only: Regex,
     release_group: Regex,
     proper: Regex,
+    real: Regex,
     repack: Regex,
 }
 
 static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     resolution: ascii_regex(r"\b(2160p|1080p|720p|480p)\b"),
-    source: ascii_regex(r"\b(blu-?ray|web-?dl|web-?rip|hdtv|dvd-?rip|bdrip|brrip)\b"),
+    source: ascii_regex(r"\b(blu-?ray|web[-.]?dl|web[-.]?rip|hdtv|dvd-?rip|bdrip|brrip)\b"),
     // Titles use these words too (`Charlottes.Web`), so they only count after the title.
     bare_source: ascii_regex(r"\b(web|dvd)\b"),
     remux: ascii_regex(r"\bremux\b"),
@@ -283,8 +284,9 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     season_only: ascii_regex(r"\bs(\d{1,3})\b"),
     // `[^\n\r]` stands in for JavaScript's `.`, which stops at both line endings.
     release_group: ascii_regex(r"-([a-z0-9]+)(?:\[[^\n\r]*?\])?$"),
-    // Scene tags `REAL` in capitals; any other case is a word in the title, as in `The.Real.World`.
-    proper: ascii_regex(r"\b(?:proper|(?-i:REAL))\b"),
+    proper: ascii_regex(r"\bproper\b"),
+    // Titles use this word too (`The.Real.World`), so it only counts after the title.
+    real: ascii_regex(r"\breal\b"),
     repack: ascii_regex(r"\brepack\b"),
 });
 
@@ -333,6 +335,11 @@ pub fn parse(name: &str) -> ParsedRelease {
     let h = normalized.as_bytes();
 
     let resolution_match = p.resolution.captures(h);
+    let resolution_range = resolution_match
+        .as_ref()
+        .and_then(|c| c.get(0))
+        .map(|m| m.range());
+    let resolution_end = resolution_range.as_ref().map(|r| r.end);
     let resolution = resolution_match
         .as_ref()
         .and_then(|c| Resolution::from_token(&c.get(1)?.as_bytes().to_ascii_lowercase()));
@@ -352,7 +359,7 @@ pub fn parse(name: &str) -> ParsedRelease {
     // before the release year, so the release year is the last one before this point.
     let details_start = [
         season_start,
-        resolution_match.and_then(|c| c.get(0)).map(|m| m.start()),
+        resolution_range.as_ref().map(|r| r.start),
         source_match.map(|m| m.start()),
     ]
     .into_iter()
@@ -369,11 +376,7 @@ pub fn parse(name: &str) -> ParsedRelease {
     let year = year_match.and_then(|m| number(m.as_bytes()));
 
     // An episode marker at the very start leaves an empty title: a show name can't follow it.
-    let title_end = [year_match.map(regex::bytes::Match::start), season_start]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(normalized.len());
+    let title_end = year_match.map_or(details_start, |m| m.start().min(details_start));
     let title = normalized
         .get(..title_end)
         .unwrap_or(&normalized)
@@ -385,7 +388,10 @@ pub fn parse(name: &str) -> ParsedRelease {
     let source = source_match
         .and_then(|m| Source::from_token(&normalize_token(m.as_bytes(), b".-")))
         .or_else(|| {
-            token(&p.bare_source, h.get(title_end..)?, b"").and_then(|t| Source::from_token(&t))
+            // After the resolution when there is one, so an episode title such as
+            // `Caught.in.the.Web` between the episode marker and the resolution is skipped.
+            let from = resolution_end.unwrap_or(title_end);
+            token(&p.bare_source, h.get(from..)?, b"").and_then(|t| Source::from_token(&t))
         });
 
     let release_group = p
@@ -417,7 +423,7 @@ pub fn parse(name: &str) -> ParsedRelease {
         release_group_tier,
         streaming_service: detect_streaming_service(&normalized).map(|s| s.abbreviation.to_owned()),
         is_remux: p.remux.is_match(h),
-        proper: p.proper.is_match(h),
+        proper: p.proper.is_match(h) || h.get(title_end..).is_some_and(|t| p.real.is_match(t)),
         repack: p.repack.is_match(h),
         quality_score: 0,
     };
@@ -496,6 +502,8 @@ mod tests {
         assert!(!parse("The.Real.World.S01E01.480p.HDTV.x264-GROUP").proper);
         assert!(parse("Movie.2023.REAL.1080p.WEB-DL.x264-GROUP").proper);
         assert!(parse("Movie.2023.1080p.Proper.WEB-DL.x264-GROUP").proper);
+        assert!(!parse("THE.REAL.WORLD.S01E01.480p.HDTV.x264-GROUP").proper);
+        assert!(parse("Movie.2023.real.repack.1080p.WEB-DL.x264-GROUP").proper);
     }
 
     #[test]
@@ -508,10 +516,7 @@ mod tests {
         let war = parse("1917.2019.1080p.BluRay.x264-GROUP");
         assert_eq!((war.title.as_str(), war.year), ("1917", Some(2019)));
         let alone = parse("2012.1080p.BluRay.x264-GROUP");
-        assert_eq!(
-            (alone.title.as_str(), alone.year),
-            ("2012 1080p BluRay x264-GROUP", None)
-        );
+        assert_eq!((alone.title.as_str(), alone.year), ("2012", None));
     }
 
     #[test]
@@ -555,6 +560,24 @@ mod tests {
             Some(Source::Bluray)
         );
         assert_eq!(parse("Charlottes.Web.2006.1080p.x264-GROUP").source, None);
+        assert_eq!(
+            parse("Show.S01E05.Caught.in.the.Web.1080p.x264-GROUP").source,
+            None
+        );
+        assert_eq!(
+            parse("Movie.2023.1080p.WEB.Rip.x264-GROUP").source,
+            Some(Source::WebRip)
+        );
+    }
+
+    #[test]
+    fn release_details_end_the_title_without_a_year() {
+        let parsed = parse("Movie.1080p.WEB.H264-GROUP");
+        assert_eq!(
+            (parsed.title.as_str(), parsed.source),
+            ("Movie", Some(Source::WebDl))
+        );
+        assert_eq!(parse("Movie.BluRay.x264-GROUP").title, "Movie");
     }
 
     #[test]
