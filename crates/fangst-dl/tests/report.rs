@@ -21,6 +21,11 @@ const DISCORD_TOKEN: &str = "discord-token-0a9d";
 const ARCHIVE_PASSWORD: &str = "archive-pass-7c1e";
 const TRACKER_PASSKEY: &str = "passkey-0b3d";
 const URL_PASSWORD: &str = "url-password-2e8f";
+/// The pipeline reads an archive password up to the trailing `}}`, so it may hold `}}` itself.
+const ARCHIVE_TAIL: &str = "tail-9d2a";
+const MAGNET_PASSKEY: &str = "magnet-pk-41c7";
+const JSON_TOKEN: &str = "json-token-6b2e";
+const SLASH_PASSWORD: &str = "slash/pass-5e1a";
 
 const NZB: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
@@ -38,6 +43,10 @@ fn discord_url() -> String {
     format!("https://discord.com/api/webhooks/123/{DISCORD_TOKEN}")
 }
 
+fn job_name() -> String {
+    format!("Show.S01E01.1080p{{{{{ARCHIVE_PASSWORD}}}}}{ARCHIVE_TAIL}}}}}")
+}
+
 /// Fills `data_dir` the way a running daemon would, returning secrets that only exist there.
 async fn seed(data_dir: &Path) -> Vec<String> {
     std::fs::create_dir_all(data_dir).unwrap();
@@ -45,12 +54,7 @@ async fn seed(data_dir: &Path) -> Vec<String> {
         .await
         .unwrap();
     let id = store
-        .add_nzb(
-            &format!("Show.S01E01.1080p{{{{{ARCHIVE_PASSWORD}}}}}"),
-            Some("tv"),
-            0,
-            NZB.as_bytes(),
-        )
+        .add_nzb(&job_name(), Some("tv"), 0, NZB.as_bytes())
         .await
         .unwrap();
     store
@@ -77,7 +81,8 @@ async fn seed(data_dir: &Path) -> Vec<String> {
             id,
             fangst_downloads::Status::Failed,
             Some(&format!(
-                "tracker https://user:{URL_PASSWORD}@t.example.org/announce?passkey={TRACKER_PASSKEY} refused"
+                "tracker https://user:{URL_PASSWORD}@t.example.org/announce?passkey={TRACKER_PASSKEY} refused via MAGNET:?xt=urn:btih:abc&tr=https://t.example.org/{MAGNET_PASSKEY} for {}",
+                job_name()
             )),
         )
         .await
@@ -98,6 +103,8 @@ async fn seed(data_dir: &Path) -> Vec<String> {
         .put("usenet.password", STORED_SECRET)
         .await
         .unwrap();
+    // Settled on disk, so a later comparison sees only what the report does.
+    store.close().await;
     vec![session]
 }
 
@@ -145,20 +152,43 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 /// A log as the daemon would print it, with credentials and a path under the home folder.
 fn write_log(home: &Path, data_dir: &Path) -> std::path::PathBuf {
     let log = home.join("fangst.log");
-    std::fs::write(
-        &log,
-        format!(
-            "listening on 127.0.0.1:7740\n\
-             key {API_KEY} user {NNTP_USER} password {NNTP_PASSWORD}\n\
-             posting to {} and {}\n\
-             wrote {}\n",
-            discord_url(),
-            webhook_url(),
-            data_dir.join("downloads").join("a.bin").display()
-        ),
+    let mut bytes = format!(
+        "listening on 127.0.0.1:7740\n\
+         key {API_KEY} user {NNTP_USER} password {NNTP_PASSWORD}\n\
+         posting to {} and {}\n\
+         wrote {}\n\
+         event {{\"url\":\"https:\\/\\/hooks.example.com\\/x?t={JSON_TOKEN}\"}}\n\
+         fetching https://u:{SLASH_PASSWORD}@h.example.com/a\n",
+        discord_url(),
+        webhook_url(),
+        data_dir.join("downloads").join("a.bin").display()
     )
-    .unwrap();
+    .into_bytes();
+    // Output from a crashed process or another tool need not be UTF-8.
+    bytes.extend_from_slice(b"\xff\xfe binary tail\n");
+    std::fs::write(&log, bytes).unwrap();
     log
+}
+
+/// Every file in `dir` with its bytes. SQLite's coordination files are left out: a reader may
+/// create them, as every running daemon does.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read(&p).unwrap(),
+            )
+        })
+        .filter(|(name, bytes)| {
+            !(name.ends_with("-shm") || (name.ends_with("-wal") && bytes.is_empty()))
+        })
+        .collect();
+    files.sort();
+    files
 }
 
 fn assert_no_secret(entries: &[(String, Vec<u8>)], secrets: &[String], master_key: &[u8]) {
@@ -249,8 +279,12 @@ async fn report_holds_no_secret_from_config_or_data() {
             NTFY_TOKEN,
             DISCORD_TOKEN,
             ARCHIVE_PASSWORD,
+            ARCHIVE_TAIL,
             TRACKER_PASSKEY,
             URL_PASSWORD,
+            MAGNET_PASSKEY,
+            JSON_TOKEN,
+            SLASH_PASSWORD,
         ]
         .map(str::to_owned),
     );
@@ -314,4 +348,96 @@ fn report_never_overwrites_an_existing_file() {
     );
     assert!(!output.status.success());
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep me");
+}
+
+#[tokio::test]
+async fn report_leaves_the_data_folder_untouched() {
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = home.path().join("data");
+    seed(&data_dir).await;
+    let before = snapshot(&data_dir);
+    let out = home.path().join("report.zip");
+    let output = report(
+        home.path(),
+        &[
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let after = snapshot(&data_dir);
+    assert_eq!(
+        before.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+        after.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+        "no backup or other file may appear"
+    );
+    assert!(before == after, "the data folder changed");
+    let entries = entries(&out);
+    let jobs = text(&entries, "jobs.txt");
+    assert!(jobs.contains("schema version"), "{jobs}");
+    assert!(!jobs.contains("expects"), "{jobs}");
+}
+
+#[test]
+fn report_warns_about_unset_variables() {
+    let home = tempfile::tempdir().unwrap();
+    let out = home.path().join("report.zip");
+    let output = report(
+        home.path(),
+        &[
+            "--data-dir",
+            home.path().join("data").to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--host",
+            "news.example.com",
+            "--user",
+            "someone",
+            "--password-env",
+            "FANGST_TEST_NEVER_SET",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("FANGST_TEST_NEVER_SET"), "{stderr}");
+    let entries = entries(&out);
+    let config = text(&entries, "config.txt");
+    assert!(
+        config.contains("password = named variable is not set"),
+        "{config}"
+    );
+}
+
+#[test]
+fn report_refuses_the_master_key_as_a_log() {
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = home.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let key = data_dir.join("master.key");
+    std::fs::write(&key, "not a log").unwrap();
+    let out = home.path().join("report.zip");
+    let output = report(
+        home.path(),
+        &[
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--log",
+            key.to_str().unwrap(),
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("master.key"));
+    assert!(!out.exists());
 }

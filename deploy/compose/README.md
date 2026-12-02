@@ -42,15 +42,16 @@ The daemon reports file paths as `/data/downloads/...`, because it keeps downloa
 
 ## Bug reports
 
-`fangst-dl report` writes a zip to attach to a bug report: machine info, the flags with credentials removed, the newest job timelines and the log you save. It works whether the daemon runs or not. Pass the same flags as in `command`, so the report can describe them and knows which secrets to remove:
+`fangst-dl report` writes a zip to attach to a bug report: machine info, the flags with credentials removed, the newest job timelines and the log you save. It works whether the daemon runs or not, and only reads the database. Pass the same flags as in `command`: the report describes them, and reads the secrets they name (here `NEWS_PASSWORD` from the service's `environment`) so it can remove them from the log. It warns about a named variable that isn't set.
 
 ```sh
 docker compose -f fangst-dl.yml logs --no-color fangst-dl > data/fangst.log
 docker compose -f fangst-dl.yml run --rm fangst-dl report --data-dir /data \
-    --out /data/fangst-report.zip --log /data/fangst.log --host news.example.com
+    --out /data/fangst-report.zip --log /data/fangst.log \
+    --host news.example.com --user me --password-env NEWS_PASSWORD --connections 20
 ```
 
-The zip lands in `data/`. Credentials, URL paths and queries, magnet links, archive passwords and the home folder are taken out; job and file names stay, so read it before posting it publicly.
+The zip lands in `data/`. Credentials, URL user info, paths and queries, magnet links, archive passwords and the home folder are taken out. Job and file names stay, and paths outside the home folder may contain user names, so read it before posting it publicly.
 
 ## Building the image yourself
 
