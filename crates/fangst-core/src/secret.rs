@@ -263,6 +263,10 @@ fn permission_warning(mode: u32) -> Option<String> {
 
 // Windows has no mode bits; the data folder's ACL is what protects the key there.
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the unix check, so the caller has no cfg"
+)]
 fn check_private(_path: &Path, _file: &std::fs::File) -> Result<(), Error> {
     Ok(())
 }
