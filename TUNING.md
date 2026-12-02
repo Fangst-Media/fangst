@@ -10,7 +10,7 @@ Four layers, each overriding the one before, key by key:
 
 1. The built-in defaults (`crates/fangst-core/defaults.toml`).
 2. `<data-dir>/fangst.toml`. The daemon writes a short one on first start, and the web UI rewrites it when settings change, so comments in it are not kept. Put any value from this page under its own section, for example `[torrent]` and `max_active = 3`.
-3. Environment variables named `FANGST_<SECTION>__<KEY>`, with two underscores between section and key: `FANGST_TORRENT__MAX_ACTIVE=3`. Deeper settings take more pairs, as in `FANGST_FIRST_SERVER__HOST=news.example.com`. A value that reads as `true`, `false`, a number or a TOML array (`["a", "b"]`) takes that type; anything else is text. Quote text that looks like a number: `FANGST_FIRST_SERVER__USERNAME='"123"'`.
+3. Environment variables named `FANGST_<SECTION>__<KEY>`, with two underscores between section and key: `FANGST_TORRENT__MAX_ACTIVE=3`. Deeper settings take more pairs, as in `FANGST_FIRST_SERVER__HOST=news.example.com`. A value that reads as `true`, `false`, a number or a TOML array (`["a", "b"]`) takes that type; anything else is text. A list setting such as `http.trusted_proxies` also takes text with commas: `FANGST_HTTP__TRUSTED_PROXIES=10.0.0.2,10.0.0.3`. Quote text that looks like a number: `FANGST_FIRST_SERVER__USERNAME='"123"'`.
 4. `fangst-dl serve` flags such as `--torrent-port`.
 
 A value set by layer 3 or 4 wins over the file while it is set. Passwords never go into `fangst.toml`: usenet servers live in `downloads.db` with their passwords encrypted, and a setting can only name an environment variable that holds one (`first_server.password_env`).

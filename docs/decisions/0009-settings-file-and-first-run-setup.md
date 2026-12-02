@@ -25,8 +25,9 @@ settable through `FANGST_*` variables so a container needs no setup at all. A pa
 - **No servers or secrets in the file.** Usenet servers stay in the database (0008).
   `first_server` (also `--host` and its siblings) only seeds the first one when none is stored.
   A password never goes in the file; `first_server.password_env` names a variable instead.
-- **Setup is a flag in the file.** `GET /api/v1/setup` needs no key and answers whether setup is
-  done, so the web UI sends a new install to `/downloads/welcome`. The wizard signs in with the
+- **Setup is a flag in the file.** `GET /api/v1/setup` needs no key and answers only whether
+  setup is done (whether a password is set is left to `/api/v1/auth/me`), so the web UI sends a
+  new install to `/downloads/welcome`. A key the daemon rejects is forgotten and asked for again. The wizard signs in with the
   API key, sets the owner's password (optional), checks and saves the folders, optionally adds a
   server, then `POST /api/v1/setup/complete` writes `setup.completed = true`. A daemon configured
   by variables sets `FANGST_SETUP__COMPLETED=true`; an install from before the file is written as
@@ -35,7 +36,9 @@ settable through `FANGST_*` variables so a container needs no setup at all. A pa
   `<data-dir>/downloads`. `POST /api/v1/settings/folders/check` creates the folders, writes a test
   file and tries a hardlink from downloads to media. `PUT /api/v1/settings/folders` checks, then
   saves; a new downloads folder applies after a restart and the answer says so. A folder that a
-  variable or flag sets is refused with 409.
+  variable or flag sets is refused with 409, and its file value is kept as it was. A filesystem
+  root, the data folder or a folder holding it can't be the downloads folder. Every save re-reads
+  the file first, so a hand edit made while the daemon runs is kept.
 - **The file stays with the binary.** `fangst-dl-api` defines `SetupControl`; `fangst-dl`
   implements it, rewriting only the file layer under one lock and through a temporary file.
 

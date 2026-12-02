@@ -122,34 +122,22 @@ fn torrent_flags(torrent: &TorrentArgs, table: &mut Table) {
 }
 
 /// Merges the file (written first when `write_file` and there is none), the environment and
-/// `flags`. Returns whether the file was written.
+/// `flags`. Returns whether the file was written. A data folder that already holds a database
+/// was set up before the file existed, so its first file says the setup is done.
 pub(crate) fn load(
     data_dir: &Path,
     flags: Table,
     write_file: bool,
 ) -> anyhow::Result<(Layers, Config, bool)> {
     let path = data_dir.join(layered::FILE_NAME);
-    let written = write_file && layered::ensure_file(&path)?;
+    let set_up_before = data_dir.join("downloads.db").exists();
+    let written = write_file && layered::ensure_file(&path, set_up_before)?;
     let file = layered::read_file(&path)?.unwrap_or_default();
     let layers = Layers::new(file, layered::env_layer(std::env::vars()), flags)?;
     let config = layers
         .resolve()
         .with_context(|| format!("reading the settings ({})", path.display()))?;
     Ok((layers, config, written))
-}
-
-/// A data folder from before the settings file was already set up by hand; the file written for
-/// it says so, so the web UI doesn't start the first-run setup over an existing install.
-pub(crate) fn mark_setup_completed(
-    data_dir: &Path,
-    layers: &Layers,
-) -> anyhow::Result<(Layers, Config)> {
-    let mut file = layers.file.clone();
-    set(&mut file, &["setup", "completed"], true);
-    layered::write_file(&data_dir.join(layered::FILE_NAME), &file)?;
-    let layers = layers.with_file(file);
-    let config = layers.resolve()?;
-    Ok((layers, config))
 }
 
 /// The server `[first_server]` describes, with its password, or `None` without a host.

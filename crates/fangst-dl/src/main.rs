@@ -287,7 +287,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         Some(Arc::new(setup::Setup::new(
             &args.data_dir,
             layers,
-            config.settings.folders.downloads_path(&args.data_dir),
+            &config.settings.folders.downloads_path(&args.data_dir),
         ))),
     );
     run(listener, app, service, engine).await?;
@@ -304,14 +304,7 @@ fn load_settings(
 )> {
     std::fs::create_dir_all(&args.data_dir)
         .with_context(|| format!("creating {}", args.data_dir.display()))?;
-    let upgrading = args.data_dir.join("downloads.db").exists();
-    let (layers, config, wrote_file) =
-        config::load(&args.data_dir, config::flag_layer(args), true)?;
-    if wrote_file && upgrading {
-        let (layers, config) = config::mark_setup_completed(&args.data_dir, &layers)?;
-        return Ok((layers, config, wrote_file));
-    }
-    Ok((layers, config, wrote_file))
+    config::load(&args.data_dir, config::flag_layer(args), true)
 }
 
 /// Serves the API and runs the queue until Ctrl-C.
@@ -629,6 +622,9 @@ async fn get(args: GetArgs) -> anyhow::Result<ExitCode> {
     else {
         bail!("--host is required")
     };
+    if server.username.is_some() && password.is_none() {
+        bail!("--user needs --password-env");
+    }
     let pool = config::pool(&server, password, &settings.defaults)?;
     let options = config::options(
         &settings.defaults,

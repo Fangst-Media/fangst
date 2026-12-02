@@ -30,5 +30,5 @@ test('a clean data folder goes through the first-run setup', async ({ page, requ
 
   await expect(page).toHaveURL(/\/downloads$/)
   const status = await request.get(`${daemonUrl}/api/v1/setup`)
-  expect(await status.json()).toEqual({ completed: true, owner_has_password: true })
+  expect(await status.json()).toEqual({ completed: true })
 })

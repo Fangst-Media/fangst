@@ -19,20 +19,37 @@ struct Inner {
     data_dir: PathBuf,
     /// Held across a read and the rewrite of the file, so two saves can't interleave.
     layers: tokio::sync::Mutex<Layers>,
-    /// The downloads folder this run uses; a saved change applies after a restart.
+    /// The downloads folder this run uses, absolute; a saved change applies after a restart.
     running_downloads: PathBuf,
 }
 
 impl Setup {
-    pub(crate) fn new(data_dir: &Path, layers: Layers, running_downloads: PathBuf) -> Self {
+    pub(crate) fn new(data_dir: &Path, layers: Layers, running_downloads: &Path) -> Self {
         Self {
             inner: Arc::new(Inner {
                 data_dir: data_dir.to_owned(),
                 layers: tokio::sync::Mutex::new(layers),
-                running_downloads,
+                running_downloads: absolute(running_downloads),
             }),
         }
     }
+}
+
+/// Absolute, with `.` and `..` resolved as text: `std::path::absolute` keeps `..`, which would let
+/// `data/..` slip past the checks on where the downloads folder may be.
+fn absolute(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn failed(e: impl std::fmt::Display) -> SetupError {
@@ -42,6 +59,16 @@ fn failed(e: impl std::fmt::Display) -> SetupError {
 impl Inner {
     fn file_path(&self) -> PathBuf {
         self.data_dir.join(layered::FILE_NAME)
+    }
+
+    /// The file as it is on disk now, so a hand edit made while the daemon runs isn't lost by a
+    /// save from the web UI.
+    fn fresh(&self, layers: &mut Layers) -> Result<(), SetupError> {
+        let file = layered::read_file(&self.file_path())
+            .map_err(failed)?
+            .unwrap_or_default();
+        *layers = layers.with_file(file);
+        Ok(())
     }
 
     /// Writes `file` and makes it the file layer, once the merged settings still resolve.
@@ -57,7 +84,7 @@ impl Inner {
     fn folders(&self, layers: &Layers) -> Result<FoldersDto, SetupError> {
         let config = layers.resolve().map_err(failed)?;
         let folders = &config.settings.folders;
-        let downloads_path = folders.downloads_path(&self.data_dir);
+        let downloads_path = absolute(&folders.downloads_path(&self.data_dir));
         Ok(FoldersDto {
             downloads: folders
                 .downloads
@@ -66,16 +93,21 @@ impl Inner {
             media: folders.media.clone(),
             restart_required: downloads_path != self.running_downloads,
             downloads_path: downloads_path.display().to_string(),
+            running_downloads_path: self.running_downloads.display().to_string(),
             media_path: folders
                 .media_path(&self.data_dir)
-                .map(|p| p.display().to_string()),
-            locked: layers
-                .locked()
-                .into_iter()
-                .filter(|key| key.starts_with("folders."))
-                .collect(),
+                .map(|p| absolute(&p).display().to_string()),
+            locked: locked_folders(layers),
         })
     }
+}
+
+fn locked_folders(layers: &Layers) -> Vec<String> {
+    layers
+        .locked()
+        .into_iter()
+        .filter(|key| key.starts_with("folders."))
+        .collect()
 }
 
 fn status(check: FolderCheck) -> FolderStatus {
@@ -96,6 +128,21 @@ fn media(request: &FoldersInput) -> Option<&str> {
         .filter(|m| !m.is_empty())
 }
 
+/// Why `path` can't be the downloads folder: job folders would land in a filesystem root, or the
+/// daemon's own files would sit among the downloads.
+fn unsafe_downloads(path: &Path, data_dir: &Path) -> Option<String> {
+    if path.parent().is_none() {
+        return Some("a filesystem root can't be the downloads folder".to_owned());
+    }
+    let data_dir = absolute(data_dir);
+    data_dir.starts_with(path).then(|| {
+        format!(
+            "the downloads folder can't be the data folder ({}) or a folder that holds it",
+            data_dir.display()
+        )
+    })
+}
+
 fn check(data_dir: &Path, request: &FoldersInput) -> Result<FolderCheckResult, SetupError> {
     let downloads = request.downloads.trim();
     if downloads.is_empty() {
@@ -103,8 +150,23 @@ fn check(data_dir: &Path, request: &FoldersInput) -> Result<FolderCheckResult, S
             "the downloads folder can't be empty".to_owned(),
         ));
     }
-    let downloads = check_folder(&layered::resolve(data_dir, downloads));
-    let media = media(request).map(|m| check_folder(&layered::resolve(data_dir, m)));
+    let downloads_path = absolute(&layered::resolve(data_dir, downloads));
+    if let Some(why) = unsafe_downloads(&downloads_path, data_dir) {
+        return Err(SetupError::Invalid(why));
+    }
+    let downloads = check_folder(&downloads_path);
+    let media = match media(request) {
+        Some(m) => {
+            let path = absolute(&layered::resolve(data_dir, m));
+            if path.parent().is_none() {
+                return Err(SetupError::Invalid(
+                    "a filesystem root can't be the media folder".to_owned(),
+                ));
+            }
+            Some(check_folder(&path))
+        }
+        None => None,
+    };
     let (hardlinks, hardlink_problem) = match &media {
         Some(media) if media.writable && downloads.writable => {
             match check_hardlink(&downloads.path, &media.path) {
@@ -144,6 +206,12 @@ impl SetupControl for Setup {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             let mut layers = inner.layers.lock().await;
+            if layers.locked().contains("setup.completed") {
+                return Err(SetupError::Locked(
+                    "setup.completed is set by an environment variable or a flag, which wins over the settings file".to_owned(),
+                ));
+            }
+            inner.fresh(&mut layers)?;
             let mut file = layers.file.clone();
             layered::insert_path(
                 &mut file,
@@ -157,7 +225,8 @@ impl SetupControl for Setup {
     fn folders(&self) -> BoxFuture<Result<FoldersDto, SetupError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            let layers = inner.layers.lock().await;
+            let mut layers = inner.layers.lock().await;
+            inner.fresh(&mut layers)?;
             inner.folders(&layers)
         })
     }
@@ -174,35 +243,47 @@ impl SetupControl for Setup {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             let mut layers = inner.layers.lock().await;
+            inner.fresh(&mut layers)?;
             let current = inner.folders(&layers)?;
+            let new_downloads = request.downloads.trim().to_owned();
             let new_media = media(&request).map(str::to_owned);
+            let locked = |key: &str| current.locked.iter().any(|l| l == key);
             for (key, changed) in [
-                (
-                    "folders.downloads",
-                    request.downloads.trim() != current.downloads,
-                ),
+                ("folders.downloads", new_downloads != current.downloads),
                 ("folders.media", new_media != current.media),
             ] {
-                if changed && current.locked.iter().any(|locked| locked == key) {
+                if changed && locked(key) {
                     return Err(SetupError::Locked(format!(
                         "{key} is set by an environment variable or a flag, which wins over the settings file"
                     )));
                 }
             }
-            let checked = check_blocking(inner.data_dir.clone(), request.clone()).await?;
+            let checked = check_blocking(inner.data_dir.clone(), request).await?;
             for folder in std::iter::once(&checked.downloads).chain(checked.media.as_ref()) {
                 if let Some(problem) = &folder.problem {
                     return Err(SetupError::Invalid(format!("{}: {problem}", folder.path)));
                 }
             }
+            // A locked folder keeps what the file says, so a variable's value never ends up in the
+            // file and outlives the variable.
             let mut file = layers.file.clone();
-            let mut folders = Table::new();
-            folders.insert(
-                "downloads".to_owned(),
-                Value::String(request.downloads.trim().to_owned()),
-            );
-            if let Some(media) = new_media {
-                folders.insert("media".to_owned(), Value::String(media));
+            let mut folders = file
+                .get("folders")
+                .and_then(Value::as_table)
+                .cloned()
+                .unwrap_or_default();
+            if !locked("folders.downloads") {
+                folders.insert("downloads".to_owned(), Value::String(new_downloads));
+            }
+            if !locked("folders.media") {
+                match new_media {
+                    Some(media) => {
+                        folders.insert("media".to_owned(), Value::String(media));
+                    }
+                    None => {
+                        folders.remove("media");
+                    }
+                }
             }
             file.insert("folders".to_owned(), Value::Table(folders));
             inner.replace_file(&mut layers, file)?;

@@ -73,7 +73,7 @@ function Form({
       onDone({
         restartRequired: saved.restart_required,
         downloadsPath: saved.downloads_path,
-        runningPath: current.downloads_path,
+        runningPath: saved.running_downloads_path,
         mediaPath: saved.media_path ?? null,
       })
     },
@@ -97,9 +97,10 @@ function Form({
           value={downloads}
           disabled={locked('folders.downloads')}
           onChange={(e) => edit(() => setDownloads(e.target.value))}
+          aria-describedby="setup-downloads-hint"
           className={input}
         />
-        <p className="mt-1 break-all text-xs text-muted">
+        <p id="setup-downloads-hint" className="mt-1 break-all text-xs text-muted">
           {locked('folders.downloads')
             ? 'Fixed: set by an environment variable or flag.'
             : `Where downloads go, relative to the data folder. In use: ${current.downloads_path}`}

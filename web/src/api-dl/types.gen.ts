@@ -164,6 +164,10 @@ export type FoldersDto = {
      * a restart.
      */
     restart_required: boolean;
+    /**
+     * The downloads folder this run of the daemon uses, absolute.
+     */
+    running_downloads_path: string;
 };
 
 /**
@@ -354,13 +358,10 @@ export type ServerUpdate = {
 
 export type SetupStatus = {
     /**
-     * False until the setup is finished; the web UI shows it until then.
+     * False until the setup is finished; the web UI shows it until then. Whether the owner has a
+     * password is left to `/api/v1/auth/me`, so an anonymous caller doesn't learn it.
      */
     completed: boolean;
-    /**
-     * Whether the owner chose a password. Without one, only the API key signs in.
-     */
-    owner_has_password: boolean;
 };
 
 export type TorrentFileDto = {

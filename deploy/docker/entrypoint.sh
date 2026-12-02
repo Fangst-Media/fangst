@@ -9,12 +9,14 @@ case "${1:-}" in
         set -- fangst-dl "$@"
         ;;
     '' | -*)
-        set -- fangst-dl serve --data-dir /data --listen 0.0.0.0:7740 "$@"
+        set -- fangst-dl serve --data-dir /data "$@"
         ;;
 esac
+# A variable rather than --listen, which would win over FANGST_HTTP__LISTEN and fangst.toml.
+export FANGST_HTTP__LISTEN="${FANGST_HTTP__LISTEN:-0.0.0.0:7740}"
 
-# The daemon keeps downloads under <data-dir>/downloads until the config file can point it
-# elsewhere; the link puts them on the /downloads volume instead of next to the database.
+# The daemon keeps downloads under <data-dir>/downloads unless folders.downloads says otherwise;
+# the link puts them on the /downloads volume instead of next to the database.
 link_downloads() {
     if [ ! -e /data/downloads ] && [ ! -L /data/downloads ]; then
         ln -s /downloads /data/downloads

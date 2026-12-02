@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// Every section of `defaults.toml`. A section unknown here is ignored so a crate can add its own
 /// section before it reads it through this type.
@@ -115,6 +115,7 @@ pub struct Extract {
 #[serde(deny_unknown_fields)]
 pub struct Safety {
     /// Without the dot; compared ignoring case.
+    #[serde(deserialize_with = "list_or_commas")]
     pub blocked_extensions: Vec<String>,
 }
 
@@ -174,7 +175,29 @@ pub struct Http {
     pub listen: String,
     pub secure_cookie: bool,
     /// Parsed by the daemon, which knows the address types.
+    #[serde(deserialize_with = "list_or_commas")]
     pub trusted_proxies: Vec<String>,
+}
+
+/// A list, or text with commas: a `FANGST_*` variable can't easily hold a TOML array.
+pub(crate) fn list_or_commas<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ListOrText {
+        List(Vec<String>),
+        Text(String),
+    }
+    Ok(match ListOrText::deserialize(deserializer)? {
+        ListOrText::List(list) => list,
+        ListOrText::Text(text) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    })
 }
 
 #[derive(Debug)]

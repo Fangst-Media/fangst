@@ -563,7 +563,10 @@ fn a_fresh_start_needs_setup_until_it_is_completed() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = start(dir.path());
     assert!(setup_status(&daemon.addr).contains(r#""completed":false"#));
-    assert!(setup_status(&daemon.addr).contains(r#""owner_has_password":false"#));
+    assert!(
+        !setup_status(&daemon.addr).contains("password"),
+        "an anonymous caller doesn't learn whether a password is set"
+    );
     let (status, _) = request(&daemon.addr, "POST", "/api/v1/setup/complete", None, "");
     assert_eq!(status, 401, "completing needs a key");
     let (status, body) = request(
@@ -595,13 +598,107 @@ fn the_environment_can_declare_setup_done() {
     assert!(setup_status(&daemon.addr).contains(r#""completed":true"#));
 }
 
+fn serve_once(dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_fangst-dl"))
+        .args([
+            "serve",
+            "--data-dir",
+            dir.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+            "--no-torrent",
+        ])
+        .env("FANGST_API_KEY", KEY)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn an_install_from_before_the_settings_file_is_not_set_up_again() {
     let dir = tempfile::tempdir().unwrap();
     drop(start(dir.path()));
     std::fs::remove_file(dir.path().join("fangst.toml")).unwrap();
+    // The first start of the new version fails on a typo, after it wrote the file.
+    let failed = serve_once(dir.path(), &[("FANGST_TORRENT__MAX_ACTIV", "2")]);
+    assert!(!failed.status.success());
     let daemon = start(dir.path());
     assert!(setup_status(&daemon.addr).contains(r#""completed":true"#));
+}
+
+#[test]
+fn setup_pinned_by_the_environment_cannot_be_finished_in_the_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_with_env(
+        dir.path(),
+        LOCAL_TORRENTS,
+        &[("FANGST_SETUP__COMPLETED", "false")],
+    );
+    let (status, body) = request(
+        &daemon.addr,
+        "POST",
+        "/api/v1/setup/complete",
+        Some(KEY),
+        "",
+    );
+    assert_eq!(status, 409, "{body}");
+}
+
+#[test]
+fn the_data_folder_or_a_folder_holding_it_cannot_be_the_downloads_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start(dir.path());
+    let data = dir.path().to_str().unwrap().replace('\\', "/");
+    for downloads in [data.as_str(), "..", "/"] {
+        let (status, body) = request(
+            &daemon.addr,
+            "POST",
+            "/api/v1/settings/folders/check",
+            Some(KEY),
+            &format!(r#"{{"downloads": "{downloads}"}}"#),
+        );
+        assert_eq!(status, 400, "{downloads}: {body}");
+    }
+}
+
+#[test]
+fn a_hand_edit_made_while_running_survives_a_save_from_the_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start(dir.path());
+    let path = dir.path().join("fangst.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\n[torrent]\nmax_active = 2\n");
+    std::fs::write(&path, text).unwrap();
+    let (status, body) = request(
+        &daemon.addr,
+        "PUT",
+        "/api/v1/settings/folders",
+        Some(KEY),
+        r#"{"downloads": "dl"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("max_active = 2"), "{saved}");
+    assert!(saved.contains("downloads = \"dl\""), "{saved}");
+}
+
+#[test]
+fn get_refuses_a_user_without_a_password_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let nzb = dir.path().join("x.nzb");
+    std::fs::write(&nzb, "<nzb/>").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fangst-dl"))
+        .args(["get", nzb.to_str().unwrap(), "--out"])
+        .arg(dir.path().join("out"))
+        .args(["--host", "news.invalid", "--user", "me"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--password-env") || stderr.contains("NZB"),
+        "{stderr}"
+    );
 }
 
 #[test]

@@ -38,8 +38,12 @@ pub fn check_folder(path: &Path) -> FolderCheck {
         return check;
     }
     check.created = !existed;
-    let probe = path.join(probe_name());
-    let written = std::fs::File::create(&probe).and_then(|mut f| f.write_all(b"fangst"));
+    let Some(name) = probe_name() else {
+        check.problem = Some("no random name for a test file could be made".to_owned());
+        return check;
+    };
+    let probe = path.join(name);
+    let written = create_new(&probe).and_then(|mut f| f.write_all(b"fangst"));
     let _ = std::fs::remove_file(&probe);
     match written {
         Ok(()) => check.writable = true,
@@ -53,10 +57,12 @@ pub fn check_folder(path: &Path) -> FolderCheck {
 /// # Errors
 /// Why the link failed, such as the folders being on different filesystems.
 pub fn check_hardlink(from: &Path, to: &Path) -> Result<(), String> {
-    let name = probe_name();
+    let name = probe_name().ok_or("no random name for a test file could be made")?;
     let source = from.join(&name);
     let target = to.join(&name);
-    std::fs::write(&source, b"fangst").map_err(|e| format!("can't write a test file: {e}"))?;
+    create_new(&source)
+        .and_then(|mut f| f.write_all(b"fangst"))
+        .map_err(|e| format!("can't write a test file: {e}"))?;
     let linked = std::fs::hard_link(&source, &target);
     let _ = std::fs::remove_file(&target);
     let _ = std::fs::remove_file(&source);
@@ -65,12 +71,22 @@ pub fn check_hardlink(from: &Path, to: &Path) -> Result<(), String> {
     })
 }
 
-fn probe_name() -> String {
-    let suffix = crate::secret::random_token().map_or_else(
-        |_| String::new(),
-        |t| t.chars().take(12).collect::<String>(),
-    );
-    format!(".fangst-check-{suffix}")
+/// Random, so a name planted in a shared folder can't be predicted; `None` when no random bytes
+/// are available.
+fn probe_name() -> Option<String> {
+    let token = crate::secret::random_token().ok()?;
+    Some(format!(
+        ".fangst-check-{}",
+        token.chars().take(12).collect::<String>()
+    ))
+}
+
+/// Never follows a link or reuses a file already at `path`.
+fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 #[cfg(test)]

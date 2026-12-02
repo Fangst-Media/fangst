@@ -1,11 +1,13 @@
-import { Link, useNavigate } from '@tanstack/react-router'
-import { type ReactNode, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Link, Navigate, useNavigate } from '@tanstack/react-router'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { me } from '../../api-dl'
 import { ApiKeyForm } from '../../components/downloads/ApiKeyForm'
 import { type FoldersOutcome, FoldersStep } from '../../components/downloads/setup/FoldersStep'
 import { PasswordStep } from '../../components/downloads/setup/PasswordStep'
 import { ServerStep } from '../../components/downloads/setup/ServerStep'
 import { useCompleteSetup, useSetupStatus } from '../../hooks/useSetup'
-import { useApiKey } from '../../lib/dl-api'
+import { UnauthorizedError, setApiKey, unwrap, useApiKey } from '../../lib/dl-api'
 
 const STEPS = ['Password', 'Folders', 'Usenet server', 'Done'] as const
 type Step = (typeof STEPS)[number]
@@ -44,11 +46,22 @@ function Progress({ current, results }: { current: Step; results: Results }) {
                   : 'text-muted'
             }
           >
-            {state === 'done' ? '✓' : `${i + 1}.`} {step}
+            {state === 'done' ? (
+              <>
+                <span aria-hidden="true">✓</span>
+                <span className="sr-only">Done:</span>
+              </>
+            ) : (
+              `${i + 1}.`
+            )}{' '}
+            {step}
             {state === 'skipped' && (
               <>
-                <span className="sm:hidden"> –</span>
-                <span className="hidden sm:inline"> (skipped)</span>
+                <span className="sm:hidden" aria-hidden="true">
+                  {' '}
+                  –
+                </span>
+                <span className="sr-only sm:not-sr-only sm:inline"> (skipped)</span>
               </>
             )}
           </li>
@@ -67,10 +80,21 @@ function Card({
   onBack?: () => void
   children: ReactNode
 }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  // Each step mounts its own card, so this moves screen readers and keyboard focus to the step
+  // that just appeared.
+  useEffect(() => {
+    heading.current?.focus()
+  }, [])
   return (
     <section aria-labelledby="setup-step" className="rounded-xl border border-border bg-card p-6">
       <div className="mb-4 flex items-center justify-between gap-4">
-        <h2 id="setup-step" className="text-lg font-semibold text-foreground">
+        <h2
+          id="setup-step"
+          ref={heading}
+          tabIndex={-1}
+          className="text-lg font-semibold text-foreground focus:outline-none"
+        >
           {title}
         </h2>
         {onBack && (
@@ -145,16 +169,45 @@ function Finish({ results }: { results: Results }) {
   )
 }
 
+/** Checks the stored key; a key the daemon rejects is forgotten so the form asks again. */
+function useOwner(apiKey: string | null, onRejected: () => void) {
+  return useQuery({
+    queryKey: ['dl', 'me', apiKey],
+    enabled: apiKey !== null,
+    retry: false,
+    queryFn: async () => {
+      try {
+        return unwrap(await me(), 'Account')
+      } catch (error) {
+        if (error instanceof UnauthorizedError) {
+          // Told before the key goes: clearing it switches the query, and its error with it.
+          onRejected()
+          setApiKey(null)
+        }
+        throw error
+      }
+    },
+  })
+}
+
 /** First-run setup: the owner's password, the folders and an optional usenet server. */
 export default function Welcome() {
   const apiKey = useApiKey()
   const status = useSetupStatus()
+  const [rejected, setRejected] = useState(false)
+  const owner = useOwner(apiKey, () => setRejected(true))
   const [step, setStep] = useState<Step | null>(null)
   const [results, setResults] = useState<Results>({})
-  // Someone who already chose a password starts at the folders.
-  const current: Step = step ?? (status.data?.owner_has_password ? 'Folders' : 'Password')
+
+  if (status.data?.completed) return <Navigate to="/downloads" />
+
+  const passwordSet = owner.data?.has_password === true || results.password === 'set'
+  // Someone who already chose a password starts at the folders and has no password step to go
+  // back to: changing it needs the current one, which this step doesn't ask for.
+  const current: Step = step ?? (owner.data?.has_password ? 'Folders' : 'Password')
   const index = STEPS.indexOf(current)
-  const back = index > 0 ? () => setStep(STEPS[index - 1] ?? 'Password') : undefined
+  const first = passwordSet ? 1 : 0
+  const back = index > first ? () => setStep(STEPS[index - 1] ?? 'Folders') : undefined
   const record = (next: Step, change: Results) => {
     setResults((r) => ({ ...r, ...change }))
     setStep(next)
@@ -167,9 +220,20 @@ export default function Welcome() {
         A few settings before the first download. Everything here can be changed later.
       </p>
       {apiKey === null ? (
-        <ApiKeyForm reason="Paste the FANGST_API_KEY value fangst-dl was started with. It is kept in this browser only." />
-      ) : status.isPending ? (
+        <ApiKeyForm
+          reason={
+            rejected
+              ? 'The daemon rejected that key. Paste the FANGST_API_KEY value fangst-dl was started with.'
+              : 'Paste the FANGST_API_KEY value fangst-dl was started with. It is kept in this browser only.'
+          }
+          onDone={() => setRejected(false)}
+        />
+      ) : status.isPending || owner.isPending ? (
         <p className="text-muted">Loading…</p>
+      ) : owner.error ? (
+        <p role="alert" className="text-red-400">
+          {owner.error.message}
+        </p>
       ) : (
         <>
           <Progress current={current} results={results} />

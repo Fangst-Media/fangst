@@ -15,7 +15,7 @@ use fangst_providers::BoxFuture;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{ApiError, ApiState, error, internal};
+use crate::{ApiError, ApiState, error};
 
 /// Why the daemon refused or failed a setup request.
 #[derive(Debug)]
@@ -45,10 +45,9 @@ pub trait SetupControl: Send + Sync {
 
 #[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq, Eq)]
 pub struct SetupStatus {
-    /// False until the setup is finished; the web UI shows it until then.
+    /// False until the setup is finished; the web UI shows it until then. Whether the owner has a
+    /// password is left to `/api/v1/auth/me`, so an anonymous caller doesn't learn it.
     pub completed: bool,
-    /// Whether the owner chose a password. Without one, only the API key signs in.
-    pub owner_has_password: bool,
 }
 
 /// The downloads and media folders as the settings file holds them.
@@ -72,6 +71,8 @@ pub struct FoldersDto {
     /// Folder settings an environment variable or flag sets, such as `folders.downloads`. They
     /// can't be changed here.
     pub locked: Vec<String>,
+    /// The downloads folder this run of the daemon uses, absolute.
+    pub running_downloads_path: String,
     /// The saved downloads folder differs from the one the running daemon uses; it applies after
     /// a restart.
     pub restart_required: bool,
@@ -128,18 +129,10 @@ fn control(state: &ApiState) -> Option<Arc<dyn SetupControl>> {
     get,
     path = "/api/v1/setup",
     security(()),
-    description = "Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first.",
+    description = "Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first; it says nothing else.",
     responses((status = 200, body = SetupStatus))
 )]
 pub(crate) async fn setup_status(State(state): State<ApiState>) -> Response {
-    let owner_has_password = match state.auth.user_by_name(fangst_downloads::FIRST_USER).await {
-        Ok(Some(owner)) => match state.auth.has_password(owner.id).await {
-            Ok(has) => has,
-            Err(e) => return internal(&e),
-        },
-        Ok(None) => false,
-        Err(e) => return internal(&e),
-    };
     // Without a settings file there is nothing to set up.
     let completed = match control(&state) {
         Some(control) => match control.completed().await {
@@ -148,11 +141,7 @@ pub(crate) async fn setup_status(State(state): State<ApiState>) -> Response {
         },
         None => true,
     };
-    Json(SetupStatus {
-        completed,
-        owner_has_password,
-    })
-    .into_response()
+    Json(SetupStatus { completed }).into_response()
 }
 
 #[utoipa::path(

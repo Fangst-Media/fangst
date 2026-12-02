@@ -382,7 +382,7 @@ export const checkFolders = <ThrowOnError extends boolean = false>(options: Opti
 });
 
 /**
- * Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first.
+ * Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first; it says nothing else.
  */
 export const setupStatus = <ThrowOnError extends boolean = false>(options?: Options<SetupStatusData, ThrowOnError>) => (options?.client ?? client).get<SetupStatusResponses, unknown, ThrowOnError>({ url: '/api/v1/setup', ...options });
 

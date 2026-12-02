@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 pub use toml::{Table, Value};
 
 use crate::defaults::Defaults;
@@ -141,7 +141,7 @@ pub struct FirstServer {
 #[serde(default, deny_unknown_fields)]
 pub struct Providers {
     /// Provider ids to switch on. In an environment variable, a comma-separated list works too.
-    #[serde(deserialize_with = "list_or_commas")]
+    #[serde(deserialize_with = "crate::defaults::list_or_commas")]
     pub enabled: Vec<String>,
 }
 
@@ -151,24 +151,6 @@ pub struct Setup {
     /// Set when the first-run setup in the web UI finished, or by the environment for a daemon
     /// configured without it.
     pub completed: bool,
-}
-
-fn list_or_commas<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum ListOrText {
-        List(Vec<String>),
-        Text(String),
-    }
-    Ok(match ListOrText::deserialize(deserializer)? {
-        ListOrText::List(list) => list,
-        ListOrText::Text(text) => text
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    })
 }
 
 /// The effective values once every layer is merged.
@@ -385,15 +367,21 @@ pub fn read_file(path: &Path) -> Result<Option<Table>, Error> {
     }
 }
 
-/// Writes the starting file when there is none. Returns whether it did.
+/// Writes the starting file when there is none. Returns whether it did. `setup_completed` marks
+/// the first-run setup done in it, for a data folder that was set up before the file existed.
 ///
 /// # Errors
 /// When the file can't be written.
-pub fn ensure_file(path: &Path) -> Result<bool, Error> {
+pub fn ensure_file(path: &Path, setup_completed: bool) -> Result<bool, Error> {
     if path.exists() {
         return Ok(false);
     }
-    write_text(path, &format!("{HEADER}{TEMPLATE}"))?;
+    let setup = if setup_completed {
+        "\n[setup]\n# This data folder was in use before the settings file existed.\ncompleted = true\n"
+    } else {
+        ""
+    };
+    write_text(path, &format!("{HEADER}{TEMPLATE}{setup}"))?;
     Ok(true)
 }
 
@@ -410,7 +398,17 @@ pub fn write_file(path: &Path, table: &Table) -> Result<(), Error> {
 fn write_text(path: &Path, text: &str) -> Result<(), Error> {
     let io = |e| Error::Io(path.to_owned(), e);
     let temp = path.with_extension("toml.tmp");
-    let mut file = std::fs::File::create(&temp).map_err(io)?;
+    // A temp file left by a crash, or a link planted in its place, is removed rather than followed.
+    match std::fs::remove_file(&temp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(io)?;
     file.write_all(text.as_bytes()).map_err(io)?;
     file.sync_all().map_err(io)?;
     drop(file);
@@ -559,8 +557,8 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE_NAME);
-        assert!(ensure_file(&path).unwrap());
-        assert!(!ensure_file(&path).unwrap());
+        assert!(ensure_file(&path, false).unwrap());
+        assert!(!ensure_file(&path, true).unwrap());
         let file = read_file(&path).unwrap().unwrap();
         let config = Layers::new(file, Table::new(), Table::new())
             .unwrap()
@@ -582,5 +580,51 @@ mod tests {
             table("[torrent]\nmax_active = 1\n")
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn a_first_file_for_an_existing_install_is_written_as_set_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "fangst-config-{}",
+            crate::secret::random_token().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        assert!(ensure_file(&path, true).unwrap());
+        let file = read_file(&path).unwrap().unwrap();
+        let config = Layers::new(file, Table::new(), Table::new())
+            .unwrap()
+            .resolve()
+            .unwrap();
+        assert!(config.settings.setup.completed);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_take_commas_from_a_variable() {
+        let env = env_layer([
+            (
+                "FANGST_HTTP__TRUSTED_PROXIES".to_owned(),
+                "10.0.0.2, 10.0.0.3".to_owned(),
+            ),
+            (
+                "FANGST_SAFETY__BLOCKED_EXTENSIONS".to_owned(),
+                "exe,bat".to_owned(),
+            ),
+        ]);
+        let config = Layers::new(Table::new(), env, Table::new())
+            .unwrap()
+            .resolve()
+            .unwrap();
+        assert_eq!(
+            config.defaults.http.trusted_proxies,
+            ["10.0.0.2", "10.0.0.3"]
+        );
+        assert_eq!(config.defaults.safety.blocked_extensions, ["exe", "bat"]);
     }
 }

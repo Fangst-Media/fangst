@@ -9,6 +9,7 @@ const current: FoldersDto = {
   downloads: 'downloads',
   media: null,
   downloads_path: '/data/downloads',
+  running_downloads_path: '/data/downloads',
   media_path: null,
   locked: [],
   restart_required: false,
