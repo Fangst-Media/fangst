@@ -18,9 +18,16 @@ const FORWARDED_FOR: &str = "x-forwarded-for";
 /// When the text is neither.
 pub fn parse_trusted_proxy(text: &str) -> Result<IpNet, String> {
     let text = text.trim();
-    text.parse::<IpNet>()
+    let net = text
+        .parse::<IpNet>()
         .or_else(|_| text.parse::<IpAddr>().map(IpNet::from))
-        .map_err(|_| format!("`{text}` is not an IP address or a network such as 10.0.0.0/8"))
+        .map_err(|_| format!("`{text}` is not an IP address or a network such as 10.0.0.0/8"))?;
+    if net.prefix_len() == 0 {
+        return Err(format!(
+            "`{text}` trusts every address, so any caller could pick the address it is counted as; name the proxy's own address instead"
+        ));
+    }
+    Ok(net)
 }
 
 /// The address rate limits count against. `peer` is the TCP peer; `X-Forwarded-For` is only
@@ -31,16 +38,17 @@ pub(crate) fn client_address(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet
     if !is_trusted(client) {
         return client;
     }
-    // Several headers count as one list joined in order (RFC 9110, section 5.3).
-    let hops: Vec<&str> = headers
+    // Several headers count as one list joined in order (RFC 9110, section 5.3). Split on raw
+    // bytes: a client can put non-ASCII bytes in its own part, and decoding the whole value would
+    // throw away the hops the proxies added after it.
+    let hops: Vec<&[u8]> = headers
         .get_all(FORWARDED_FOR)
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
         .collect();
     for hop in hops.into_iter().rev() {
         // A trusted proxy wrote this hop; if it isn't an address, the last good one is all we know.
-        let Some(ip) = parse_hop(hop) else {
+        let Some(ip) = std::str::from_utf8(hop).ok().and_then(parse_hop) else {
             return client;
         };
         client = ip;
@@ -143,9 +151,29 @@ mod tests {
     }
 
     #[test]
+    fn a_non_ascii_hop_left_of_a_valid_one_does_not_hide_the_client() {
+        let trusted = nets(&["10.0.0.0/8"]);
+        let mut map = HeaderMap::new();
+        map.append(
+            FORWARDED_FOR,
+            axum::http::HeaderValue::from_bytes(b"caf\xe9, 203.0.113.9").unwrap(),
+        );
+        assert_eq!(
+            client_address(ip("10.0.0.2"), &map, &trusted),
+            ip("203.0.113.9")
+        );
+    }
+
+    #[test]
     fn proxy_list_entries_parse_as_addresses_or_networks() {
         assert_eq!(parse_trusted_proxy("10.0.0.2").unwrap().prefix_len(), 32);
         assert_eq!(parse_trusted_proxy("fd00::/8").unwrap().prefix_len(), 8);
         assert!(parse_trusted_proxy("proxy.lan").is_err());
+        for everyone in ["0.0.0.0/0", "::/0"] {
+            assert!(
+                parse_trusted_proxy(everyone).is_err(),
+                "{everyone} would let every caller pick its own address"
+            );
+        }
     }
 }

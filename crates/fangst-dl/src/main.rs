@@ -129,10 +129,12 @@ struct ServeArgs {
     /// host name gets the cookie too, so run the daemon on a host name of its own.
     #[arg(long)]
     secure_cookie: bool,
-    /// Address or network (`10.0.0.2`, `172.16.0.0/12`) of a reverse proxy in front of the daemon.
-    /// Requests from it are counted against the client it names in `X-Forwarded-For` for the
-    /// sign-in rate limits, instead of all sharing the proxy's address. Repeatable; leave it out
-    /// when nothing sits in front, or anyone could pick the address they are counted as.
+    /// Address of a reverse proxy in front of the daemon, such as `10.0.0.2`; a network
+    /// (`10.0.0.0/24`) works too, but every address in it is then trusted, so name the proxy's own
+    /// address where you can. Requests from it are counted against the client it names in
+    /// `X-Forwarded-For` for the sign-in rate limits, instead of all sharing the proxy's address.
+    /// Repeatable; leave it out when nothing sits in front, or anyone could pick the address they
+    /// are counted as.
     #[arg(long = "trusted-proxy", value_name = "ADDR_OR_CIDR", value_parser = fangst_dl_api::parse_trusted_proxy)]
     trusted_proxies: Vec<fangst_dl_api::IpNet>,
     #[command(flatten)]

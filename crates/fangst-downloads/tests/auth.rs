@@ -119,6 +119,16 @@ async fn auth_password_login() {
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
+        auth.create_user(&"u".repeat(fangst_downloads::MAX_USERNAME_BYTES + 1), None)
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(
+        auth.create_user(&"u".repeat(fangst_downloads::MAX_USERNAME_BYTES), None)
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
         auth.set_password(user.id, "short").await,
         Err(Error::Invalid(_))
     ));

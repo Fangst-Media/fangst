@@ -23,7 +23,8 @@ const TOKEN_BYTES: usize = 32;
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
-    /// The key file exists but is not a key this module wrote, or other users can read it.
+    /// The key file exists but is not a key this module wrote, every user can read it, or it
+    /// belongs to another user.
     BadKeyFile(String),
     /// A sealed value was changed, truncated or sealed with another key.
     Tampered,
@@ -96,7 +97,9 @@ impl MasterKey {
     fn load(path: &Path) -> Result<Self, Error> {
         let file = std::fs::File::open(path)?;
         check_private(path, &file)?;
-        let mut bytes = Zeroizing::new(Vec::with_capacity(KEY_LEN));
+        // One byte more than a key, so reading a longer file never grows (and frees unwiped) the
+        // buffer; the extra byte is only there to notice the file is too long.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(KEY_LEN + 1));
         io::Read::read_to_end(&mut io::Read::take(file, KEY_LEN as u64 + 1), &mut bytes)?;
         let key: Zeroizing<[u8; KEY_LEN]> =
             Zeroizing::new(bytes.as_slice().try_into().map_err(|_| {
@@ -220,20 +223,42 @@ fn sync_parent(path: &Path) {
 #[cfg(not(unix))]
 fn sync_parent(_path: &Path) {}
 
-/// Refuses a key file that other users can read: anyone who can read it can decrypt every stored
-/// secret. Checked on the open file, so it can't be swapped between the check and the read.
+/// Refuses a key file that every user on the machine can read, or that belongs to another user:
+/// either way someone else could decrypt every stored secret. Group bits only get a warning, since
+/// container volumes and Kubernetes `fsGroup` add them on their own and refusing would leave the
+/// daemon restarting forever. Checked on the open file, so it can't be swapped in between.
 #[cfg(unix)]
 fn check_private(path: &Path, file: &std::fs::File) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = file.metadata()?.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = file.metadata()?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o007 != 0 {
         return Err(Error::BadKeyFile(format!(
-            "{} can be read by other users (mode {mode:o}); run `chmod 600 {}` and check who could have copied it",
+            "{} can be read by every user on this machine (mode {mode:o}); run `chmod 600 {}` and check who could have copied it",
             path.display(),
             path.display()
         )));
     }
+    let me = rustix::process::geteuid().as_raw();
+    if metadata.uid() != me {
+        return Err(Error::BadKeyFile(format!(
+            "{} belongs to user {}, not to user {me} that the daemon runs as; run `chown {me} {}`",
+            path.display(),
+            metadata.uid(),
+            path.display()
+        )));
+    }
+    if let Some(warning) = permission_warning(mode) {
+        eprintln!("warning: {}: {warning}", path.display());
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+fn permission_warning(mode: u32) -> Option<String> {
+    (mode & 0o070 != 0).then(|| {
+        format!("its group can read it (mode {mode:o}); run `chmod 600` on it unless the group is only the daemon")
+    })
 }
 
 // Windows has no mode bits; the data folder's ACL is what protects the key there.
@@ -391,27 +416,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_key_file_other_users_can_read_is_refused() {
+    fn a_key_file_everyone_can_read_is_refused() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("fangst-key-{}", random_token().unwrap()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("master.key");
         MasterKey::load_or_create(&path).unwrap();
-        for mode in [0o640, 0o604, 0o644] {
+        for mode in [0o604, 0o644, 0o666] {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
             match MasterKey::load_or_create(&path) {
                 Err(Error::BadKeyFile(why)) => {
-                    assert!(why.contains("can be read by other users"), "{why}");
+                    assert!(why.contains("can be read by every user"), "{why}");
                     assert!(why.contains("chmod 600"), "{why}");
                 }
                 other => panic!("mode {mode:o}: {other:?}"),
             }
         }
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        for mode in [0o400, 0o640] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                MasterKey::load_or_create(&path).is_ok(),
+                "mode {mode:o}: the owner, and a group that volumes and Helm's fsGroup add, are let \
+                 through; the group gets a warning"
+            );
+        }
         assert!(
-            MasterKey::load_or_create(&path).is_ok(),
-            "read-only for the owner is fine"
+            permission_warning(0o640).is_some_and(|w| w.contains("chmod 600")),
+            "the group bits are named"
         );
+        assert_eq!(permission_warning(0o600), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

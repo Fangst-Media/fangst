@@ -204,6 +204,10 @@ export type LoginData = {
 };
 
 export type LoginErrors = {
+    /**
+     * The username is longer than any account can have
+     */
+    400: ApiError;
     401: ApiError;
     429: ApiError;
     /**

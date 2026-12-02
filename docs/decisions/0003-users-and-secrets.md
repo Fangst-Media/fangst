@@ -88,21 +88,30 @@ secret manager around.
   default) names reverse proxies in front of the daemon. Only when the TCP peer is in that list is
   `X-Forwarded-For` read, and then from the right: the first hop that is not itself a trusted
   proxy is the client the rate limits count. Hops to its left were written by the client and are
-  ignored, so a forged header buys nothing. Without the flag every caller is its TCP peer, and
-  everyone behind an untrusted proxy still shares one limit.
+  ignored, so a forged header buys nothing; the header is split on raw bytes, so non-ASCII bytes
+  in the client's part can't make the daemon drop it and fall back to the proxy's address.
+  `0.0.0.0/0` and `::/0` are refused, since they would let any caller pick its address. Without
+  the flag every caller is its TCP peer, and everyone behind an untrusted proxy still shares one
+  limit.
 - **Guess budget per account name.** The per-address limit can't see someone with many
   addresses: an IPv6 /48 is 65,536 /64 buckets with 5 free guesses an hour each. Each account
   name, lowercased, also counts failed attempts from every address together. Past
-  `auth.account_free_attempts` (10) an attempt is held before its password is checked, for a
-  hold that starts at 0.5 s and doubles up to 30 s; attempts arriving together are checked one
-  hold apart. Nobody is refused, so this slows the owner's sign-in during an attack but never
-  locks them out, which is why per-username limits were turned down above. A right password takes
-  back only its own attempt. All limits now live in `[auth]` of `defaults.toml` and `TUNING.md`.
+  `auth.account_free_attempts` (10) attempts are checked one hold apart, the hold starting at
+  0.5 s and doubling up to 30 s. An attempt whose turn is more than 30 s away gets 429 and is not
+  counted, which caps guessing at one account at about one check per 30 s however many addresses
+  are used. That alone would let a stranger keep a known user out, the reason per-username limits
+  were turned down above, so addresses that gave the right password for the account before (up
+  to 8 per account, kept until restart) are never held or refused for it. A right password takes
+  back only its own attempt. Usernames over 256 bytes are refused before they reach the limiter,
+  and the qBittorrent login form is capped at 8 KiB, so made-up names can't fill memory. All limits now live in `[auth]` of `defaults.toml` and `TUNING.md`.
   A breached-password check was considered and left out: it needs a network call at sign-in.
 - **Failed key and session lookups** count toward the same per-address limit as wrong
   passwords, on the native API and on adapters. They are counted after the lookup, not before,
-  so a client's own parallel requests with a good key can't trip the limit. While an address
-  waits, any request from it that carries a key or cookie gets 429. A cookie whose session once
+  so a client's own parallel requests with a good key can't trip the limit. A blocked address
+  still has its key or cookie looked up: a good one works, and only one that matches nothing gets
+  429. Otherwise one tool with a stale key, or a stranger behind the same NAT or proxy, would cut
+  off every tool on that address; keys and tokens are too long for the extra answers to help a
+  guesser. A cookie whose session once
   existed and has expired is not counted, and a cookie that opens nothing is cleared. Requests
   with no credential at all are not counted.
 - **Longer environment key.** `FANGST_API_KEY` must be at least 32 characters (was 16), since a
@@ -114,18 +123,22 @@ secret manager around.
   could read it. The origin check above stops such a service from using the cookie in a browser,
   not from copying it server side. Running the daemon on a host name of its own avoids this.
 - **Idle timeout.** Sessions also end after `auth.session_idle_secs` (7 days) without use, on top
-  of the 30-day lifetime (`auth.session_lifetime_secs`). Migration `0007_session_idle.sql` adds
+  of the 30-day lifetime (`auth.session_lifetime_secs`). Migration `0008_session_idle.sql` adds
   `sessions.last_seen_at`; a lookup moves it forward at most once a minute, so reads don't each
   become a database write.
 - **API keys are only matched.** `api_keys.sealed` is dropped (migration
-  `0008_api_keys_lookup_only.sql`); a key is stored only as its HMAC lookup hash. Nothing showed a
+  `0009_api_keys_lookup_only.sql`); a key is stored only as its HMAC lookup hash. Nothing showed a
   key again, and a copy of the database plus `master.key` should not hand over working keys. A
   key generated later must be shown once, when it is made. Rotating the master key now ends every
   stored API key; the environment key comes back on the next start.
 - **Key file permissions.** On Unix the daemon refuses to start when an existing `master.key` can
-  be read by its group or other users, naming the file and the `chmod 600` that fixes it. The
+  be read by every user, or belongs to a user other than the one it runs as, naming the file and
+  the command that fixes it. Group bits only get a warning: volume drivers and Kubernetes
+  `fsGroup` add them on their own, and refusing would leave the container restarting. The
+  container entrypoint sets the file back to 0600 before starting the daemon. The
   check runs on the opened file, not the path, so the file can't be swapped in between. On
   Windows the file still inherits the data folder's ACL: tightening it needs the Win32 security
   API, which means `unsafe` calls, so it is left to the folder's permissions for now. The derived
-  subkeys, the cipher's key schedule and the bytes read from the file are zeroed when dropped.
+  subkeys, the bytes read from the file, and the internal state of the cipher, HMAC, SHA-256 and
+  Argon2 (through their `zeroize` features) are zeroed when dropped.
   Copies the compiler or the operating system makes (registers, swap) are out of reach of this.

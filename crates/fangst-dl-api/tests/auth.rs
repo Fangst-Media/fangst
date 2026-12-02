@@ -622,7 +622,7 @@ async fn auth_rate_limit_counts_the_client_a_trusted_proxy_names() {
 }
 
 #[tokio::test]
-async fn auth_guesses_from_many_addresses_slow_the_account_but_never_lock_it() {
+async fn auth_guesses_from_many_addresses_hold_sign_in_to_that_account() {
     // The hold runs from the previous attempt's start, and a debug-build Argon2 check eats part
     // of it, so it is long and the assertion below loose.
     let hold = Duration::from_secs(3);
@@ -691,9 +691,14 @@ async fn auth_wrong_api_keys_and_session_tokens_are_rate_limited() {
         StatusCode::UNAUTHORIZED,
         "the attempt that crosses the limit is still looked up"
     );
-    let blocked = me(Some(KEY), None, guesser).await;
+    let blocked = me(Some("wrong-key"), None, guesser).await;
     assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(blocked.retry_after.is_some());
+    assert_eq!(
+        me(Some(KEY), None, guesser).await.status,
+        StatusCode::OK,
+        "a good key from a shared, blocked address still works"
+    );
     assert_eq!(
         login(&h, "admin", PASSWORD, guesser).await.status,
         StatusCode::TOO_MANY_REQUESTS,
@@ -802,4 +807,20 @@ async fn auth_secure_cookie_is_host_only() {
         "logout clears the same cookie"
     );
     assert_eq!(me(cookie).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn auth_overlong_usernames_are_refused_without_being_counted() {
+    let h = harness().await;
+    set_first_password(&h).await;
+    let long_name = "u".repeat(fangst_downloads::MAX_USERNAME_BYTES + 1);
+    for _ in 0..10 {
+        let reply = login(&h, &long_name, PASSWORD, "198.51.100.7:1").await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    assert_eq!(
+        login(&h, "admin", PASSWORD, "198.51.100.7:1").await.status,
+        StatusCode::OK,
+        "refused names don't use up the address's attempts"
+    );
 }

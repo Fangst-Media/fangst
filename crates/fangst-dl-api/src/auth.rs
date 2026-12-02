@@ -95,9 +95,6 @@ pub(crate) async fn require_user(
         &state.settings,
     );
     let presented = credential.is_some();
-    if presented && let Some(wait) = state.limiter.blocked(client, Instant::now()) {
-        return too_many(wait);
-    }
     let session = match &credential {
         Some(Credential::Session(token)) => Some(token.clone()),
         _ => None,
@@ -112,8 +109,12 @@ pub(crate) async fn require_user(
             next.run(request).await
         }
         Ok(None) => {
-            if presented && let Err(e) = count_unknown(&state, client, session.as_deref()).await {
-                return internal(&e);
+            if presented {
+                match count_unknown(&state, client, session.as_deref()).await {
+                    Ok(Some(wait)) => return too_many(wait),
+                    Ok(None) => {}
+                    Err(e) => return internal(&e),
+                }
             }
             let mut response = error(
                 StatusCode::UNAUTHORIZED,
@@ -132,13 +133,20 @@ pub(crate) async fn require_user(
     }
 }
 
-/// Counts a credential that matched nothing toward the client's rate limit. A session that
-/// existed and has ended is an old cookie, not a guess, and doesn't count.
+/// Called when a credential matched nothing. While `client` waits out the limit this says how
+/// long, and nothing more is counted; otherwise the failure is counted. Credentials are looked up
+/// before this, so a good key or session works from a blocked address: a stale key in one tool, or
+/// a stranger behind the same NAT or proxy, must not cut off every other tool there. Keys and
+/// session tokens are too long to guess, so answering the lookup gives a guesser nothing useful.
+/// A session that existed and has ended is an old cookie, not a guess, and doesn't count.
 pub(crate) async fn count_unknown(
     state: &ApiState,
     client: IpAddr,
     session: Option<&str>,
-) -> Result<(), QueueError> {
+) -> Result<Option<Duration>, QueueError> {
+    if let Some(wait) = state.limiter.blocked(client, Instant::now()) {
+        return Ok(Some(wait));
+    }
     let known = match session {
         Some(token) => state.auth.session_known(token).await?,
         None => false,
@@ -146,7 +154,7 @@ pub(crate) async fn count_unknown(
     if !known {
         state.limiter.lookup_failed(client, Instant::now());
     }
-    Ok(())
+    Ok(None)
 }
 
 enum Credential {
@@ -313,6 +321,7 @@ const WRONG_LOGIN: &str = "wrong username or password";
     description = "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`; repeated failures against one account name, from any address, make the answer take longer.",
     responses(
         (status = 200, body = UserDto),
+        (status = 400, body = ApiError, description = "The username is longer than any account can have"),
         (status = 401, body = ApiError),
         (status = 429, body = ApiError),
         (status = 503, body = ApiError, description = "Too many password checks at once; retry after `Retry-After`")
@@ -329,6 +338,16 @@ pub(crate) async fn login(
         &headers,
         &state.settings,
     );
+    // No account has such a name, and the limiter must not keep one around.
+    if body.username.len() > fangst_downloads::MAX_USERNAME_BYTES {
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "the username must be at most {} bytes",
+                fangst_downloads::MAX_USERNAME_BYTES
+            ),
+        );
+    }
     match state
         .limiter
         .attempt(client, &body.username, Instant::now())

@@ -29,6 +29,10 @@ pub const MIN_PASSWORD_CHARS: usize = 12;
 /// of online guessing even without the rate limit.
 pub const MIN_API_KEY_CHARS: usize = 32;
 
+/// Usernames are typed by people; the bound keeps a sign-in attempt with a made-up name from
+/// costing more than a few hundred bytes wherever attempts are remembered.
+pub const MAX_USERNAME_BYTES: usize = 256;
+
 /// Argon2 cost does not grow with length, but the request body should stay small.
 const MAX_PASSWORD_BYTES: usize = 1024;
 
@@ -126,6 +130,11 @@ impl Auth {
         let username = username.trim();
         if username.is_empty() {
             return Err(Error::Invalid("the username can't be empty".to_owned()));
+        }
+        if username.len() > MAX_USERNAME_BYTES {
+            return Err(Error::Invalid(format!(
+                "the username must be at most {MAX_USERNAME_BYTES} bytes"
+            )));
         }
         let hash = match password {
             Some(password) => Some(self.hasher.hash(password).await?),

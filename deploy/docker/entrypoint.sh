@@ -51,5 +51,10 @@ if [ -z "$(find /downloads -mindepth 1 -maxdepth 1 -print -quit)" ]; then
 fi
 link_downloads
 chown -h "$PUID:$PGID" /data/downloads
+# The daemon refuses a master.key every user can read and warns about group bits, which volume
+# drivers and fsGroup add on their own; set it back to owner-only before starting.
+if [ -f /data/master.key ]; then
+    chmod 600 /data/master.key
+fi
 
 exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups --inh-caps=-all --bounding-set=-all -- "$@"

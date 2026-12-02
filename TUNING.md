@@ -118,7 +118,7 @@ How long a session may go unused before it ends. Every request with it starts th
 
 ### `login_free_attempts`
 
-Failed attempts one client address may make before it has to wait. Wrong passwords, unknown users, and API keys or session cookies that match nothing all count. A session cookie that was valid once and has since expired does not count. While an address waits, every request from it that carries a key or cookie gets 429, even with the right one, so one tool set up with an old key slows every tool on the same address.
+Failed attempts one client address may make before it has to wait. Wrong passwords, unknown users, and API keys or session cookies that match nothing all count. A session cookie that was valid once and has since expired does not count. While an address waits, password sign-ins from it get 429 straight away. A request with an API key or session cookie is still looked up: a good one works, and only one that matches nothing gets 429, so one tool set up with an old key doesn't cut off the other tools on the same address.
 
 - Default: `5`
 - Range: 1 or more
@@ -156,7 +156,7 @@ How many client addresses, and separately how many account names, are remembered
 
 ### `account_free_attempts`
 
-Failed password attempts against one account name, from all addresses together, before further attempts against that name are held. The hold slows guessing from many addresses at once, which the per-address limit can't see. Nobody is refused: the right password still works after the hold, so someone guessing can slow your sign-in but not lock you out.
+Failed password attempts against one account name, from all addresses together, before further attempts against that name are held. The hold slows guessing from many addresses at once, which the per-address limit can't see. Addresses that signed in to the account before are never held or refused, so you keep getting in from your usual devices while someone guesses; a new address may have to wait or retry.
 
 - Default: `10`
 - Range: 1 or more
@@ -164,14 +164,14 @@ Failed password attempts against one account name, from all addresses together, 
 
 ### `account_base_delay_ms`
 
-How long the first attempt over `account_free_attempts` is held before its password is checked. Each further failure doubles it, and attempts arriving together are checked one hold apart.
+How long the first attempt over `account_free_attempts` is held before its password is checked. Each further failure doubles it, and attempts are checked one hold apart, however many addresses send them.
 
 - Default: `500`
 - Range: 1 or more
 
 ### `account_max_delay_secs`
 
-The longest any attempt is held, however many are waiting. This is also the longest your own sign-in can be slowed while someone guesses at your account.
+The longest any attempt is held. An attempt that would have to wait longer, because others are already queued, gets 429 with `Retry-After` and is not counted. Together with the doubling this caps guessing at one account at about one password check per this many seconds.
 
 - Default: `30`
 - Range: 1 or more

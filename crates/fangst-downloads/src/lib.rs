@@ -24,7 +24,8 @@ mod progress;
 mod service;
 mod torrent;
 pub use auth::{
-    Auth, ENVIRONMENT_KEY, FIRST_USER, MIN_API_KEY_CHARS, MIN_PASSWORD_CHARS, Secrets, User,
+    Auth, ENVIRONMENT_KEY, FIRST_USER, MAX_USERNAME_BYTES, MIN_API_KEY_CHARS, MIN_PASSWORD_CHARS,
+    Secrets, User,
 };
 pub use notify::Notifications;
 use progress::Meter;

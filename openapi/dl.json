@@ -37,6 +37,16 @@
               }
             }
           },
+          "400": {
+            "description": "The username is longer than any account can have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "content": {
               "application/json": {

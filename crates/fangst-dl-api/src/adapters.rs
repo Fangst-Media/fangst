@@ -337,10 +337,13 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
         &parts.headers,
         &state.settings,
     );
-    let Ok(body) = axum::body::to_bytes(body, MAX_NZB_BYTES).await else {
+    let path = parts.uri.path().strip_prefix(mount.as_str()).unwrap_or("");
+    let limit = adapter
+        .body_limit(if path.is_empty() { "/" } else { path })
+        .map_or(MAX_NZB_BYTES, |l| l.min(MAX_NZB_BYTES));
+    let Ok(body) = axum::body::to_bytes(body, limit).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let path = parts.uri.path().strip_prefix(mount.as_str()).unwrap_or("");
     let request = HttpRequest {
         method: parts.method.as_str().to_owned(),
         path: if path.is_empty() {
@@ -362,11 +365,6 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
         body: body.to_vec(),
     };
     let credential = adapter.credential(&request);
-    if matches!(credential, Credential::ApiKey(_) | Credential::Session(_))
-        && let Some(wait) = state.limiter.blocked(client, std::time::Instant::now())
-    {
-        return crate::auth::too_many(wait);
-    }
     let mut session = None;
     let known = match credential {
         Credential::NotNeeded => Ok(Some(())),
@@ -390,8 +388,10 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
     match known {
         Ok(Some(())) => {}
         Ok(None) => {
-            if let Err(e) = crate::auth::count_unknown(&state, client, session.as_deref()).await {
-                return crate::internal(&e);
+            match crate::auth::count_unknown(&state, client, session.as_deref()).await {
+                Ok(Some(wait)) => return crate::auth::too_many(wait),
+                Ok(None) => {}
+                Err(e) => return crate::internal(&e),
             }
             return into_response(adapter.rejected(&request, false));
         }
@@ -411,6 +411,10 @@ async fn login(
     password: &str,
 ) -> Result<LoginOutcome, QueueError> {
     let now = std::time::Instant::now;
+    // No account has such a name, and the limiter must not keep one around.
+    if username.len() > fangst_downloads::MAX_USERNAME_BYTES {
+        return Ok(LoginOutcome::Refused);
+    }
     match state.limiter.attempt(client, username, now()) {
         Ok(hold) => tokio::time::sleep(hold).await,
         Err(wait) => {
