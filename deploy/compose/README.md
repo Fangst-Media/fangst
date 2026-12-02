@@ -40,6 +40,8 @@ The daemon reports file paths as `/data/downloads/...`, because it keeps downloa
     command: --host news.example.com --user me --password-env NEWS_PASSWORD --connections 20
 ```
 
+These flags only count on the first start: the daemon saves them, with the password encrypted, as its first usenet server. After that the servers are kept in the database and changed through the API (`/api/v1/servers`) or the web UI; a later `--host` is ignored, and the daemon says so when it starts.
+
 ## Bug reports
 
 `fangst-dl report` writes a zip to attach to a bug report: machine info, the flags with credentials removed, the newest job timelines and the log you save. It works whether the daemon runs or not, and only reads the database. Pass the same flags as in `command`: the report describes them, and reads the secrets they name (here `NEWS_PASSWORD` from the service's `environment`) so it can remove them from the log. It warns about a named variable that isn't set.
