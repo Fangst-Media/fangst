@@ -22,6 +22,7 @@ mod notify;
 mod pipeline;
 mod progress;
 mod seeding;
+mod servers;
 mod service;
 mod torrent;
 pub use auth::{
@@ -32,6 +33,7 @@ pub use notify::{Notifications, free_space};
 use progress::Meter;
 pub use progress::Progress;
 pub use seeding::CategorySeeding;
+pub use servers::{MAX_SERVER_CONNECTIONS, Password, ServerSettings, Servers, StoredServer};
 pub use service::{Change, Service};
 pub use torrent::{TorrentFile, TorrentRunner, TorrentSource, TorrentStatus};
 
