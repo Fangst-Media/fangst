@@ -18,6 +18,8 @@ The API listens on port 7740. The daemon does not serve the web app yet; until i
 | `PUID`, `PGID` | `1000` | User and group the daemon runs as. Files in `/data` are handed to this user at start. `0` is refused. |
 | `TZ` | `Etc/UTC` | Time zone, as a tz database name such as `Europe/Copenhagen`. |
 | `command` | none | Extra `fangst-dl serve` flags, added after the container defaults. A secret named by a `--*-env` flag goes in `environment`. |
+| `FANGST_<SECTION>__<KEY>` | none | Any setting from `/data/fangst.toml` or [TUNING.md](../../TUNING.md), such as `FANGST_TORRENT__MAX_ACTIVE=3`. A variable wins over the file, and a flag in `command` wins over both. Lists take commas: `FANGST_HTTP__TRUSTED_PROXIES=10.0.0.2,10.0.0.3`. |
+| `FANGST_SETUP__COMPLETED` | `false` | Set to `true` when variables configure everything, so the web UI skips its first-run setup. |
 
 Running with `user: "1000:1000"` instead of `PUID` and `PGID` also works; the container then skips the user switch and the folders must already belong to that user.
 
@@ -30,7 +32,7 @@ Running with `user: "1000:1000"` instead of `PUID` and `PGID` also works; the co
 | `7740/tcp` | API, including `/api/v1/health` without a key. |
 | `6881/tcp`, `6881/udp` | Torrent peers and the DHT. Forward both on the router; UPnP does not reach the host from a bridge network. |
 
-The daemon reports file paths as `/data/downloads/...`, because it keeps downloads under its data folder until the config file can set another folder (#31); in the container that path is a link to `/downloads`. A media manager in another container needs the same host folder mounted at `/data/downloads`, or a remote path mapping from `/data/downloads` to its own path.
+The daemon reports file paths as `/data/downloads/...`: it keeps downloads under its data folder unless `folders.downloads` says otherwise, and in the container that path is a link to `/downloads`. Set `FANGST_FOLDERS__DOWNLOADS=/downloads` to have it report `/downloads/...` instead; jobs added before keep their old paths. A media manager in another container needs the same host folder mounted at `/data/downloads`, or a remote path mapping from `/data/downloads` to its own path.
 
 ## Usenet
 
@@ -40,7 +42,18 @@ The daemon reports file paths as `/data/downloads/...`, because it keeps downloa
     command: --host news.example.com --user me --password-env NEWS_PASSWORD --connections 20
 ```
 
-These flags only count on the first start: the daemon saves them, with the password encrypted, as its first usenet server. After that the servers are kept in the database and changed through the API (`/api/v1/servers`) or the web UI; a later `--host` is ignored, and the daemon says so when it starts.
+The same server can come from variables instead, with no `command`:
+
+```yaml
+    environment:
+      FANGST_FIRST_SERVER__HOST: news.example.com
+      FANGST_FIRST_SERVER__USERNAME: me
+      FANGST_FIRST_SERVER__PASSWORD_ENV: NEWS_PASSWORD
+      FANGST_FIRST_SERVER__CONNECTIONS: "20"
+      NEWS_PASSWORD: ${NEWS_PASSWORD}
+```
+
+Either way, these only count on the first start: the daemon saves them, with the password encrypted, as its first usenet server. After that the servers are kept in the database and changed through the API (`/api/v1/servers`) or the web UI; a later `--host` is ignored, and the daemon says so when it starts.
 
 ## Bug reports
 

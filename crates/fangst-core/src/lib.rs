@@ -1,6 +1,8 @@
 //! Shared plumbing for every Fangst crate above layer 0.
 
+pub mod config;
 pub mod defaults;
+pub mod folders;
 pub mod path;
 pub mod secret;
 

@@ -104,11 +104,15 @@ export function ServerForm({ server, onSaved, onCancel }: Props) {
         <Field id={`${prefix}-name`} label="Name">
           <input
             id={`${prefix}-name`}
-            placeholder="Shown in job timelines; empty uses the host"
+            placeholder="Main provider"
+            aria-describedby={`${prefix}-name-hint`}
             value={values.name}
             onChange={(e) => set('name', e.target.value)}
             className={input}
           />
+          <p id={`${prefix}-name-hint`} className="mt-1 text-xs text-muted">
+            Shown in job timelines; empty uses the host.
+          </p>
         </Field>
         <Field id={`${prefix}-port`} label="Port">
           <input

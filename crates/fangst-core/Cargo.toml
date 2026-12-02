@@ -19,7 +19,7 @@ getrandom = "0.4.3"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 sha2 = { version = "0.11.1", features = ["zeroize"] }
-toml = { version = "0.9.12", default-features = false, features = ["parse", "serde"] }
+toml = { version = "0.9.12", default-features = false, features = ["display", "parse", "serde"] }
 # Already in the tree through rustls and aws-lc-rs.
 zeroize = "1.9.2"
 

@@ -1214,6 +1214,220 @@
           }
         }
       }
+    },
+    "/api/v1/settings/folders": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "description": "The downloads and media folders, and which of them an environment variable or flag sets.",
+        "operationId": "get_folders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoldersDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "setup"
+        ],
+        "description": "Checks the folders and saves them to the settings file. A new downloads folder applies after a restart; `restart_required` says so.",
+        "operationId": "save_folders",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FoldersInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoldersDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A folder can't be created or written to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An environment variable or flag sets this folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings/folders/check": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "description": "Creates the folders if missing, checks that the daemon can write to them, and whether a file can be hardlinked from the downloads folder into the media folder. Nothing is saved.",
+        "operationId": "check_folders",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FoldersInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderCheckResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "description": "Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first; it says nothing else.",
+        "operationId": "setup_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/setup/complete": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "description": "Marks the first-run setup as done, so the web UI stops showing it.",
+        "operationId": "complete_setup",
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1455,6 +1669,137 @@
             "type": "string"
           }
         }
+      },
+      "FolderCheckResult": {
+        "type": "object",
+        "required": [
+          "downloads"
+        ],
+        "properties": {
+          "downloads": {
+            "$ref": "#/components/schemas/FolderStatus"
+          },
+          "hardlink_problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why hardlinks don't work, when they don't."
+          },
+          "hardlinks": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether finished downloads can be hardlinked into the media folder: instant and taking no\nextra space. `null` without a usable media folder."
+          },
+          "media": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FolderStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "FolderStatus": {
+        "type": "object",
+        "required": [
+          "path",
+          "created",
+          "writable"
+        ],
+        "properties": {
+          "created": {
+            "type": "boolean",
+            "description": "It did not exist and the check created it."
+          },
+          "path": {
+            "type": "string",
+            "description": "The folder as the daemon sees it, absolute."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the folder can't be used, when it can't."
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "FoldersDto": {
+        "type": "object",
+        "required": [
+          "downloads",
+          "downloads_path",
+          "locked",
+          "running_downloads_path",
+          "restart_required"
+        ],
+        "properties": {
+          "downloads": {
+            "type": "string",
+            "description": "As written in the settings; relative paths are inside the data folder."
+          },
+          "downloads_path": {
+            "type": "string",
+            "description": "`downloads` resolved, as the daemon sees it."
+          },
+          "locked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Folder settings an environment variable or flag sets, such as `folders.downloads`. They\ncan't be changed here."
+          },
+          "media": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "media_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "restart_required": {
+            "type": "boolean",
+            "description": "The saved downloads folder differs from the one the running daemon uses; it applies after\na restart."
+          },
+          "running_downloads_path": {
+            "type": "string",
+            "description": "The downloads folder this run of the daemon uses, absolute."
+          }
+        }
+      },
+      "FoldersInput": {
+        "type": "object",
+        "description": "The downloads and media folders as the settings file holds them.",
+        "required": [
+          "downloads"
+        ],
+        "properties": {
+          "downloads": {
+            "type": "string",
+            "description": "Relative paths are inside the data folder."
+          },
+          "media": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The media library; checked for hardlinks with the downloads folder."
+          }
+        },
+        "additionalProperties": false
       },
       "Health": {
         "type": "object",
@@ -1887,6 +2232,18 @@
           }
         },
         "additionalProperties": false
+      },
+      "SetupStatus": {
+        "type": "object",
+        "required": [
+          "completed"
+        ],
+        "properties": {
+          "completed": {
+            "type": "boolean",
+            "description": "False until the setup is finished; the web UI shows it until then. Whether the owner has a\npassword is left to `/api/v1/auth/me`, so an anonymous caller doesn't learn it."
+          }
+        }
       },
       "TorrentFileDto": {
         "type": "object",

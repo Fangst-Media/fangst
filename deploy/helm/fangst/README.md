@@ -32,4 +32,4 @@ The chart always runs one replica with the `Recreate` strategy: the daemon owns 
 
 Health, readiness and startup probes all use `GET /api/v1/health`, which needs no key.
 
-The daemon reports file paths under `/data/downloads`, a link to `/downloads` made by the image, until the config file can set the download folder (#31). Other pods that import the files need the same volume at `/data/downloads` or a path mapping.
+The daemon reports file paths under `/data/downloads`, a link to `/downloads` made by the image, unless `folders.downloads` is set (for example `FANGST_FOLDERS__DOWNLOADS=/downloads` in `env`). Flags the chart passes, such as `--no-torrent`, win over the same settings in variables or `fangst.toml`. Other pods that import the files need the same volume at `/data/downloads` or a path mapping.

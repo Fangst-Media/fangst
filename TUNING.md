@@ -4,6 +4,24 @@ Every value Fangst uses that you might want to change: connection counts, timeou
 
 Each entry says what the value does, its default, its allowed range, and when you'd change it. Entries are added together with the code that reads them.
 
+## Where values come from
+
+Four layers, each overriding the one before, key by key:
+
+1. The built-in defaults (`crates/fangst-core/defaults.toml`).
+2. `<data-dir>/fangst.toml`. The daemon writes a short one on first start, and the web UI rewrites it when settings change, so comments in it are not kept. Put any value from this page under its own section, for example `[torrent]` and `max_active = 3`.
+3. Environment variables named `FANGST_<SECTION>__<KEY>`, with two underscores between section and key: `FANGST_TORRENT__MAX_ACTIVE=3`. Deeper settings take more pairs, as in `FANGST_FIRST_SERVER__HOST=news.example.com`. A value that reads as `true`, `false`, a number or a TOML array (`["a", "b"]`) takes that type; anything else is text. A list setting such as `http.trusted_proxies` also takes text with commas: `FANGST_HTTP__TRUSTED_PROXIES=10.0.0.2,10.0.0.3`. Quote text that looks like a number: `FANGST_FIRST_SERVER__USERNAME='"123"'`.
+4. `fangst-dl serve` flags such as `--torrent-port`.
+
+A value set by layer 3 or 4 wins over the file while it is set. Passwords never go into `fangst.toml`: usenet servers live in `downloads.db` with their passwords encrypted, and a setting can only name an environment variable that holds one (`first_server.password_env`).
+
+Besides the tunables below, the file has four settings sections:
+
+- `[folders]`: `downloads` (default `downloads` inside the data folder) and `media`, the library folder the setup checks for hardlinks.
+- `[first_server]`: `host`, `port`, `tls`, `username`, `password_env` and `connections` of a usenet server saved on a start when the database holds none. After that servers are changed in the web UI or API, and this section is ignored. `--host`, `--user` and the like set it too.
+- `[providers]`: `enabled`, the provider ids to switch on, as with `--enable`. A variable takes a comma-separated list.
+- `[setup]`: `completed`, set by the first-run setup in the web UI. Set `FANGST_SETUP__COMPLETED=true` for a daemon configured entirely by variables.
+
 ## `[notify]`
 
 ### `timeout_secs`
@@ -75,6 +93,38 @@ The TCP port other peers connect to. `fangst-dl serve --torrent-port` overrides 
 - Default: `6881`
 - Range: 0 to 65535
 - Change it when the port is taken by another program, or to match a port forwarded on your router.
+
+### `enabled`
+
+Whether the torrent engine runs. Off, torrent jobs can still be added and wait in the queue. `--no-torrent` turns it off.
+
+- Default: `true`
+- Range: `true` or `false`
+- Turn it off on a usenet-only setup, so the daemon opens no peer port.
+
+### `announce_port`
+
+The port told to trackers and the DHT, when peers reach this machine on another port than `listen_port`, such as one forwarded by a VPN. `0` announces `listen_port`.
+
+- Default: `0`
+- Range: 0 to 65535
+- Set it to the forwarded port when a VPN or router maps a different outside port to `listen_port`.
+
+### `dht`, `local_discovery`, `upnp`
+
+Ways to find peers and open the port: the DHT (the tracker-less peer network), multicast on the local network, and asking the router to forward `listen_port`. Each reaches the network on its own as soon as the daemon starts.
+
+- Default: `true` for each
+- Range: `true` or `false`
+- Turn them off on private trackers that forbid the DHT, or when nothing should leave the machine unasked.
+
+### `download_limit`, `upload_limit`
+
+Bytes per second across all torrents. `0` means no limit.
+
+- Default: `0`
+- Range: 0 to 4294967295
+- Set an upload limit when seeding fills your line's upstream and slows everything else down.
 
 ### `seed_ratio`
 
@@ -210,3 +260,73 @@ How much of each log file passed to `fangst-dl report --log` goes in the zip, co
 - Default: `10485760` (10 MiB)
 - Range: 0 or more
 - Raise it when the lines that show the problem are further back in a busy log.
+
+## `[usenet]`
+
+Values for the first usenet server when `[first_server]` leaves them out, and how every server is used.
+
+### `port`, `tls`
+
+The port and whether to use TLS. Most providers offer TLS on 563 and plain text on 119.
+
+- Default: `563` and `true`
+- Range: 1 to 65535; `true` or `false`
+- Change them only when your provider uses other ports.
+
+### `connections`
+
+Connections the first server gets when it is saved; every stored server then has its own count. Your provider's plan sets the most it accepts; more than that are refused.
+
+- Default: `8`
+- Range: 1 to 100
+- Raise it to what your plan allows, usually 20 to 50, for full speed on a fast line.
+
+### `pipeline`
+
+Requests each connection keeps in flight, so the connection never waits for the server between articles.
+
+- Default: `8`
+- Range: 1 or more
+- Lower it if a provider drops connections under load.
+
+### `connect_timeout_secs`, `command_timeout_secs`
+
+Seconds to wait for DNS, TCP and TLS when opening a connection, and for any single reply.
+
+- Default: `15` and `60`
+- Range: 1 or more
+- Raise the command timeout on slow links where large articles take long to arrive.
+
+### `retries`
+
+Times a segment is retried after a connection error before it counts as failed.
+
+- Default: `3`
+- Range: 0 or more
+- Raise it on an unstable connection.
+
+## `[http]`
+
+### `listen`
+
+The address the API and the adapters listen on. `0.0.0.0:7740` listens on every network; port `0` picks a free port. `--listen` overrides it.
+
+- Default: `"127.0.0.1:7740"`
+- Range: an address and port
+- Change it to reach the daemon from other machines, such as Sonarr on another host or in another container.
+
+### `secure_cookie`
+
+Names the session cookie `__Host-fangst_session` and marks it `Secure`, so browsers only send it over HTTPS. `--secure-cookie` turns it on.
+
+- Default: `false`
+- Range: `true` or `false`
+- Turn it on when the daemon is only reached through an HTTPS reverse proxy.
+
+### `trusted_proxies`
+
+Reverse proxies whose `X-Forwarded-For` header is believed, as addresses or networks. Requests from anywhere else are counted against the address they come from. `--trusted-proxy` adds to it; `0.0.0.0/0` and `::/0` are refused.
+
+- Default: `[]`
+- Range: a list of addresses or networks, such as `["10.0.0.2"]`
+- Set it to your reverse proxy's own address, so clients behind it get separate sign-in limits.

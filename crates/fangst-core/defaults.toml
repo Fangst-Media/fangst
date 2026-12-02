@@ -25,6 +25,19 @@ persist_interval_secs = 10
 max_active = 5
 # TCP port peers connect to. Forward it on the router for incoming peers.
 listen_port = 6881
+# Run the torrent engine. Off, torrent jobs can still be added and wait in the queue.
+enabled = true
+# Port told to trackers and the DHT when peers reach this machine on another one; 0 for listen_port.
+announce_port = 0
+# Find peers through the DHT, the tracker-less peer network.
+dht = true
+# Find peers on the local network by multicast.
+local_discovery = true
+# Ask the router to forward listen_port.
+upnp = true
+# Bytes per second across all torrents; 0 for no limit.
+download_limit = 0
+upload_limit = 0
 # A finished torrent seeds until it has uploaded this many times its size, or for seed_time_secs,
 # whichever comes first. Leave a key out for no limit of that kind. Categories can override both.
 seed_ratio = 1.0
@@ -66,3 +79,26 @@ account_max_delay_secs = 30
 recent_jobs = 50
 # Bytes kept from the end of each log file given to `fangst-dl report` (10 MiB).
 max_log_bytes = 10485760
+
+[usenet]
+# Values a usenet server gets when it leaves them out, such as the first server from --host.
+port = 563
+tls = true
+# Connections to open to the first server; most providers allow between 8 and 50.
+connections = 8
+# Requests each connection keeps in flight.
+pipeline = 8
+# Seconds to wait for DNS, TCP and TLS when opening a connection.
+connect_timeout_secs = 15
+# Seconds to wait for any single reply; large articles on slow links need a generous value.
+command_timeout_secs = 60
+# Times a segment is retried after a connection error before it counts as failed.
+retries = 3
+
+[http]
+# Address the API listens on. Port 0 picks a free port.
+listen = "127.0.0.1:7740"
+# Name the session cookie __Host-fangst_session and mark it Secure; for an API reached over HTTPS.
+secure_cookie = false
+# Reverse proxies whose X-Forwarded-For is trusted, as addresses or networks. Empty trusts none.
+trusted_proxies = []

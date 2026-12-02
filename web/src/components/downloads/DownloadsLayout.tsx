@@ -1,6 +1,7 @@
-import { Link } from '@tanstack/react-router'
+import { Link, Navigate } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 import { type EventsStatus, useJobEvents } from '../../hooks/useJobEvents'
+import { useSetupStatus } from '../../hooks/useSetup'
 import { setApiKey, useApiKey } from '../../lib/dl-api'
 import { ApiKeyForm } from './ApiKeyForm'
 
@@ -25,6 +26,11 @@ export function DownloadsLayout({ children }: { children: ReactNode }) {
   const events = useJobEvents(apiKey)
   const [editingKey, setEditingKey] = useState(false)
   const status = eventsLabel[events]
+  const setup = useSetupStatus()
+
+  if (setup.data?.completed === false) return <Navigate to="/downloads/welcome" />
+  // Shown before the status is known, the queue would flash up before the setup replaces it.
+  if (setup.isPending) return null
 
   return (
     <div className="min-h-screen bg-background">

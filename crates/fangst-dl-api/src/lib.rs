@@ -14,6 +14,7 @@ mod fetch;
 mod limit;
 mod proxy;
 mod servers;
+mod setup;
 
 pub use auth::{AuthSettings, LoginRequest, PasswordChange, UserDto};
 pub use connection::{AdapterDto, ConnectionDto};
@@ -22,6 +23,10 @@ pub use ipnet::IpNet;
 pub use limit::LoginLimits;
 pub use proxy::parse_trusted_proxy;
 pub use servers::{ServerDto, ServerInput, ServerTestRequest, ServerTestResult, ServerUpdate};
+pub use setup::{
+    FolderCheckResult, FolderStatus, FoldersDto, FoldersInput, SetupControl, SetupError,
+    SetupStatus,
+};
 
 use axum::Json;
 use axum::Router;
@@ -46,13 +51,14 @@ struct ApiState {
     limiter: Arc<limit::Limiter>,
     jobs: adapters::ServiceJobs,
     connection: Arc<connection::Listening>,
+    setup: Option<Arc<dyn SetupControl>>,
 }
 
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Fangst download daemon", description = "Native API of fangst-dl."),
-    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, servers::test_server, servers::list_servers, servers::add_server, servers::update_server, servers::delete_server, connection::connection),
-    components(schemas(Health, JobDto, EventDto, ApiError, ChangeDto, JobStatus, JobKind, TorrentStatusDto, TorrentFileDto, CategoryChange, SeedingLimitsDto, CategorySeedingDto, AddJobLink, AddJobUrl, AddJobMagnet, ServerTestRequest, ServerTestResult, ServerDto, ServerInput, ServerUpdate, ConnectionDto, AdapterDto, UserDto, LoginRequest, PasswordChange)),
+    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, servers::test_server, servers::list_servers, servers::add_server, servers::update_server, servers::delete_server, connection::connection, setup::setup_status, setup::complete_setup, setup::get_folders, setup::check_folders, setup::save_folders),
+    components(schemas(Health, JobDto, EventDto, ApiError, ChangeDto, JobStatus, JobKind, TorrentStatusDto, TorrentFileDto, CategoryChange, SeedingLimitsDto, CategorySeedingDto, AddJobLink, AddJobUrl, AddJobMagnet, ServerTestRequest, ServerTestResult, ServerDto, ServerInput, ServerUpdate, ConnectionDto, AdapterDto, SetupStatus, FoldersInput, FoldersDto, FolderStatus, FolderCheckResult, UserDto, LoginRequest, PasswordChange)),
     modifiers(&ApiKeyScheme),
     security(("api_key" = []), ("session" = []))
 )]
@@ -96,12 +102,21 @@ pub fn openapi_json() -> String {
 /// Serve it with `into_make_service_with_connect_info::<SocketAddr>()`; without the client address
 /// every caller shares one login rate limit.
 pub fn router(service: Service, auth: Auth, settings: AuthSettings) -> Router {
-    router_with_adapters(service, auth, settings, FetchLimits::default(), &[], None)
+    router_with_adapters(
+        service,
+        auth,
+        settings,
+        FetchLimits::default(),
+        &[],
+        None,
+        None,
+    )
 }
 
 /// [`router`] plus each enabled API adapter at its mount path. Adapter requests authenticate
 /// with the adapter's own credential, checked against the same user API keys. `listen_port` is
-/// shown on the connection details for clients such as Sonarr.
+/// shown on the connection details for clients such as Sonarr. `setup` serves the first-run setup
+/// and folder settings; without it the daemon counts as set up.
 pub fn router_with_adapters(
     service: Service,
     auth: Auth,
@@ -109,8 +124,10 @@ pub fn router_with_adapters(
     fetch: FetchLimits,
     adapters: &[Arc<dyn fangst_providers::ApiAdapter>],
     listen_port: Option<u16>,
+    setup: Option<Arc<dyn SetupControl>>,
 ) -> Router {
     let state = ApiState {
+        setup,
         connection: Arc::new(connection::Listening {
             port: listen_port,
             adapters: adapters
@@ -155,6 +172,12 @@ pub fn router_with_adapters(
         .route("/api/v1/events", get(events))
         .route("/api/v1/servers/test", post(servers::test_server))
         .route("/api/v1/connection", get(connection::connection))
+        .route("/api/v1/setup/complete", post(setup::complete_setup))
+        .route(
+            "/api/v1/settings/folders",
+            get(setup::get_folders).put(setup::save_folders),
+        )
+        .route("/api/v1/settings/folders/check", post(setup::check_folders))
         .route(
             "/api/v1/servers",
             get(servers::list_servers).post(servers::add_server),
@@ -171,6 +194,7 @@ pub fn router_with_adapters(
         ));
     let mut app = Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/setup", get(setup::setup_status))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/logout", post(auth::logout))
         // Keeps unknown native paths native when an adapter is mounted at `/api`.

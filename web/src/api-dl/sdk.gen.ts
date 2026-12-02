@@ -2,7 +2,7 @@
 
 import type { Client, Options as Options2, TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddJobData, AddJobErrors, AddJobResponses, AddServerData, AddServerErrors, AddServerResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, ConnectionData, ConnectionErrors, ConnectionResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, DeleteServerData, DeleteServerErrors, DeleteServerResponses, EventsData, EventsErrors, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, ListServersData, ListServersErrors, ListServersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, TestServerData, TestServerErrors, TestServerResponses, UpdateServerData, UpdateServerErrors, UpdateServerResponses } from './types.gen';
+import type { AddJobData, AddJobErrors, AddJobResponses, AddServerData, AddServerErrors, AddServerResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CheckFoldersData, CheckFoldersErrors, CheckFoldersResponses, CompleteSetupData, CompleteSetupErrors, CompleteSetupResponses, ConnectionData, ConnectionErrors, ConnectionResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, DeleteServerData, DeleteServerErrors, DeleteServerResponses, EventsData, EventsErrors, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetFoldersData, GetFoldersErrors, GetFoldersResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, ListServersData, ListServersErrors, ListServersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SaveFoldersData, SaveFoldersErrors, SaveFoldersResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, SetupStatusData, SetupStatusResponses, TestServerData, TestServerErrors, TestServerResponses, UpdateServerData, UpdateServerErrors, UpdateServerResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -332,4 +332,69 @@ export const updateServer = <ThrowOnError extends boolean = false>(options: Opti
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * The downloads and media folders, and which of them an environment variable or flag sets.
+ */
+export const getFolders = <ThrowOnError extends boolean = false>(options?: Options<GetFoldersData, ThrowOnError>) => (options?.client ?? client).get<GetFoldersResponses, GetFoldersErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/settings/folders',
+    ...options
+});
+
+/**
+ * Checks the folders and saves them to the settings file. A new downloads folder applies after a restart; `restart_required` says so.
+ */
+export const saveFolders = <ThrowOnError extends boolean = false>(options: Options<SaveFoldersData, ThrowOnError>) => (options.client ?? client).put<SaveFoldersResponses, SaveFoldersErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/settings/folders',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Creates the folders if missing, checks that the daemon can write to them, and whether a file can be hardlinked from the downloads folder into the media folder. Nothing is saved.
+ */
+export const checkFolders = <ThrowOnError extends boolean = false>(options: Options<CheckFoldersData, ThrowOnError>) => (options.client ?? client).post<CheckFoldersResponses, CheckFoldersErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/settings/folders/check',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first; it says nothing else.
+ */
+export const setupStatus = <ThrowOnError extends boolean = false>(options?: Options<SetupStatusData, ThrowOnError>) => (options?.client ?? client).get<SetupStatusResponses, unknown, ThrowOnError>({ url: '/api/v1/setup', ...options });
+
+/**
+ * Marks the first-run setup as done, so the web UI stops showing it.
+ */
+export const completeSetup = <ThrowOnError extends boolean = false>(options?: Options<CompleteSetupData, ThrowOnError>) => (options?.client ?? client).post<CompleteSetupResponses, CompleteSetupErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/setup/complete',
+    ...options
 });
