@@ -401,3 +401,49 @@ async fn a_deleted_server_id_is_never_given_out_again() {
     assert_ne!(first, second);
     assert!(!s.servers.list().await.unwrap()[0].has_password);
 }
+
+#[tokio::test]
+async fn without_servers_run_until_idle_returns_and_leaves_jobs_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
+    let mut library = Library::new();
+    library.add_file("payload.bin", &[7; 2000], 1000, "alt.binaries.test");
+    let id = store
+        .add_nzb("waits", None, 0, library.nzb().as_bytes())
+        .await
+        .unwrap();
+    let runner = Runner {
+        store: store.clone(),
+        servers: ServerList::default(),
+        root: dir.path().join("downloads"),
+        options: fangst_usenet::Options {
+            connections: 1,
+            pipeline_depth: 1,
+            retries: 0,
+        },
+        post_processors: Vec::new(),
+    };
+    tokio::time::timeout(Duration::from_secs(5), runner.run_until_idle())
+        .await
+        .expect("returns instead of picking the same job forever")
+        .unwrap();
+    assert_eq!(store.get(id).await.unwrap().status, Status::Queued);
+}
+
+#[tokio::test]
+async fn a_password_this_master_key_cannot_open_asks_to_be_entered_again() {
+    let s = setup().await;
+    let id = s
+        .servers
+        .add(&settings("main", 0), Some("first-key-pass"))
+        .await
+        .unwrap();
+    let store = Store::open(&s.db).await.unwrap();
+    let other_key = Servers::new(&store, Arc::new(MasterKey::from_bytes(&[9; 32])));
+    let mut same_place = settings("main", 0);
+    same_place.connections = 4;
+    match other_key.password_for_retest(id, &same_place).await {
+        Err(Error::Invalid(message)) => assert!(message.contains("enter it again"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}

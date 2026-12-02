@@ -242,7 +242,13 @@ impl Servers {
         if stored.has_password && settings.moves_password(&stored.settings) {
             return Err(Error::Invalid(MOVED_PASSWORD.to_owned()));
         }
-        self.password(id).await
+        match self.password(id).await {
+            Err(Error::Secret(_) | Error::Corrupt(_)) => Err(Error::Invalid(
+                "the saved password can't be opened with this master key; enter it again"
+                    .to_owned(),
+            )),
+            other => other,
+        }
     }
 
     #[must_use]

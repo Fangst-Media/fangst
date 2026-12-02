@@ -665,7 +665,11 @@ impl Runner {
     /// When the database fails. A job that fails is marked failed and the runner moves on.
     pub async fn run_until_idle(&self) -> Result<(), Error> {
         self.store.requeue_interrupted().await?;
-        while let Some(job) = self.store.next_queued_of(Kind::Usenet).await? {
+        // Without servers a job stays queued, so asking again would hand back the same job.
+        while !self.servers.current().is_empty() {
+            let Some(job) = self.store.next_queued_of(Kind::Usenet).await? else {
+                break;
+            };
             self.run(&job).await?;
         }
         Ok(())

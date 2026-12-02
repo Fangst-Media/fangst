@@ -27,6 +27,15 @@ restart and without editing a compose file.
   server first and save nothing when it fails, answering 422 with the test result and its cause.
   `skip_test` saves a server that can't be reached right now. A `PUT` without `password` keeps the
   stored one, so a form that never shows the password can't wipe it; `clear_password` removes it.
+- **The password stays where it was saved.** Keeping the stored password is refused, for the test
+  and for the save, when the host, port or username changes or TLS is turned off: the user enters
+  it again. Otherwise an API key holder, such as a compromised Sonarr, could point a server at
+  their own host and read the password from its `AUTHINFO PASS`.
+- **Each server opens its own connection count.** `--connections` only describes the server it
+  seeds. At most 64 servers can be enabled at once, the most a download takes.
+- **A server that can't be set up is left out, not fatal.** When its password can't be opened
+  with this master key (a database restored without its `master.key`) or the TLS roots can't
+  load, the daemon starts without it and logs why, so the server can be fixed in the UI.
 
 ## Alternatives
 - **Flags always win**, shown read-only beside stored servers: suits config as code, but leaves
