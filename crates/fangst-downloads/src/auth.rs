@@ -1,7 +1,8 @@
 //! Users, their API keys and sessions, and secrets kept for them, all in `downloads.db`.
 //!
-//! Passwords are stored as Argon2id hashes. API keys and secrets are encrypted under the master
-//! key; API keys are found by a keyed hash. Session tokens are stored as SHA-256 hashes only.
+//! Passwords are stored as Argon2id hashes. API keys are stored only as a keyed hash, so they can
+//! be matched but never shown again. Secrets are encrypted under the master key. Session tokens are
+//! stored as SHA-256 hashes only.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,15 @@ pub const ENVIRONMENT_KEY: &str = "environment";
 /// Twelve characters keeps online guessing hopeless under the login rate limit while staying
 /// typeable; there is no upper bound on character classes, only length.
 pub const MIN_PASSWORD_CHARS: usize = 12;
+
+/// The operator's API key is chosen by a person, not generated, so its length is the only
+/// guarantee of entropy. 32 characters is 128 bits as hex and far more as free text, beyond reach
+/// of online guessing even without the rate limit.
+pub const MIN_API_KEY_CHARS: usize = 32;
+
+/// Usernames are typed by people; the bound keeps a sign-in attempt with a made-up name from
+/// costing more than a few hundred bytes wherever attempts are remembered.
+pub const MAX_USERNAME_BYTES: usize = 256;
 
 /// Argon2 cost does not grow with length, but the request body should stay small.
 const MAX_PASSWORD_BYTES: usize = 1024;
@@ -121,6 +131,11 @@ impl Auth {
         if username.is_empty() {
             return Err(Error::Invalid("the username can't be empty".to_owned()));
         }
+        if username.len() > MAX_USERNAME_BYTES {
+            return Err(Error::Invalid(format!(
+                "the username must be at most {MAX_USERNAME_BYTES} bytes"
+            )));
+        }
         let hash = match password {
             Some(password) => Some(self.hasher.hash(password).await?),
             None => None,
@@ -208,10 +223,6 @@ impl Auth {
     /// [`Error::Invalid`] when another user already holds the same key.
     pub async fn set_api_key(&self, user_id: i64, name: &str, api_key: &str) -> Result<(), Error> {
         let lookup = self.key.lookup_hash(api_key.as_bytes());
-        let sealed = self.key.seal(
-            api_key_context(user_id, name).as_bytes(),
-            api_key.as_bytes(),
-        )?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM api_keys WHERE user_id = ? AND name = ?")
             .bind(user_id)
@@ -219,13 +230,12 @@ impl Auth {
             .execute(&mut *tx)
             .await?;
         let inserted = sqlx::query(
-            "INSERT INTO api_keys (user_id, name, lookup, sealed, created_at) VALUES (?, ?, ?, ?, ?)
+            "INSERT INTO api_keys (user_id, name, lookup, created_at) VALUES (?, ?, ?, ?)
              ON CONFLICT (lookup) DO NOTHING",
         )
         .bind(user_id)
         .bind(name)
         .bind(lookup)
-        .bind(sealed)
         .bind(now())
         .execute(&mut *tx)
         .await?;
@@ -234,28 +244,6 @@ impl Auth {
         }
         tx.commit().await?;
         Ok(())
-    }
-
-    /// A user's API key as it was given, for showing it to its owner.
-    ///
-    /// # Errors
-    /// When the database read fails or the stored key can't be decrypted.
-    pub async fn api_key(&self, user_id: i64, name: &str) -> Result<Option<String>, Error> {
-        let sealed: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT sealed FROM api_keys WHERE user_id = ? AND name = ?")
-                .bind(user_id)
-                .bind(name)
-                .fetch_optional(&self.pool)
-                .await?;
-        sealed
-            .map(|sealed| {
-                let plain = self
-                    .key
-                    .open(api_key_context(user_id, name).as_bytes(), &sealed)?;
-                String::from_utf8(plain)
-                    .map_err(|_| Error::Corrupt("an API key is not text".to_owned()))
-            })
-            .transpose()
     }
 
     /// # Errors
@@ -270,41 +258,84 @@ impl Auth {
         .await?)
     }
 
-    /// Opens a session and returns its token. Expired sessions are cleared at the same time.
+    /// Opens a session and returns its token. Sessions past their lifetime or unused for `idle`
+    /// are cleared at the same time.
     ///
     /// # Errors
     /// When the random source or the database write fails.
-    pub async fn start_session(&self, user_id: i64, lifetime: Duration) -> Result<String, Error> {
+    pub async fn start_session(
+        &self,
+        user_id: i64,
+        lifetime: Duration,
+        idle: Duration,
+    ) -> Result<String, Error> {
         let token = secret::random_token()?;
         let now = now();
-        let expires = now.saturating_add(i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX));
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        let expires = now.saturating_add(secs(lifetime));
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at <= ?")
             .bind(now)
+            .bind(now.saturating_sub(secs(idle)))
             .execute(&self.pool)
             .await?;
         sqlx::query(
-            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(secret::sha256_hex(token.as_bytes()))
         .bind(user_id)
         .bind(now)
         .bind(expires)
+        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(token)
     }
 
+    /// The session's user, unless it is past its lifetime or went unused for `idle`. Using it
+    /// pushes the idle limit out again.
+    ///
+    /// # Errors
+    /// When the database read or write fails.
+    pub async fn user_for_session(
+        &self,
+        token: &str,
+        idle: Duration,
+    ) -> Result<Option<User>, Error> {
+        let hash = secret::sha256_hex(token.as_bytes());
+        let now = now();
+        let user: Option<User> = sqlx::query_as(
+            "SELECT users.id, users.username FROM sessions JOIN users ON users.id = sessions.user_id
+             WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND sessions.last_seen_at > ?",
+        )
+        .bind(&hash)
+        .bind(now)
+        .bind(now.saturating_sub(secs(idle)))
+        .fetch_optional(&self.pool)
+        .await?;
+        if user.is_some() {
+            sqlx::query(
+                "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND last_seen_at <= ?",
+            )
+            .bind(now)
+            .bind(&hash)
+            .bind(now.saturating_sub(SESSION_TOUCH_SECS))
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(user)
+    }
+
+    /// True when `token` belongs to a stored session, also one that has ended but not yet been
+    /// cleared. A browser still sending an old cookie is not guessing, and is not counted as such.
+    ///
     /// # Errors
     /// When the database read fails.
-    pub async fn user_for_session(&self, token: &str) -> Result<Option<User>, Error> {
-        Ok(sqlx::query_as(
-            "SELECT users.id, users.username FROM sessions JOIN users ON users.id = sessions.user_id
-             WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
-        )
-        .bind(secret::sha256_hex(token.as_bytes()))
-        .bind(now())
-        .fetch_optional(&self.pool)
-        .await?)
+    pub async fn session_known(&self, token: &str) -> Result<bool, Error> {
+        let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sessions WHERE token_hash = ?")
+            .bind(secret::sha256_hex(token.as_bytes()))
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(found.is_some())
     }
 
     /// # Errors
@@ -318,8 +349,12 @@ impl Auth {
     }
 }
 
-fn api_key_context(user_id: i64, name: &str) -> String {
-    format!("api_key:{user_id}:{name}")
+/// The idle limit is kept to the minute: writing the time on every request would turn each API
+/// call, several a second from an open web page, into a database write.
+const SESSION_TOUCH_SECS: i64 = 60;
+
+fn secs(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
 fn check_length(password: &str) -> Result<(), Error> {

@@ -235,3 +235,19 @@ fn signs_in_with_a_users_password() {
     );
     assert_eq!((info.status, info.body.as_str()), (200, "[]"));
 }
+
+#[test]
+fn oversized_logins_are_refused_before_they_are_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start(dir.path(), &["adapter-qbittorrent"]);
+    let addr = daemon.addr.as_str();
+    let long_name = "u".repeat(300);
+    let refused = login(addr, &long_name, KEY);
+    assert_eq!(
+        (refused.status, refused.body.as_str()),
+        (200, "Fails."),
+        "even with a good key, a name no account can have is refused"
+    );
+    let signed_in = login(addr, "sonarr", KEY);
+    assert_eq!((signed_in.status, signed_in.body.as_str()), (200, "Ok."));
+}

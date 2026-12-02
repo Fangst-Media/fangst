@@ -14,6 +14,7 @@ pub struct Defaults {
     pub torrent: Torrent,
     pub extract: Extract,
     pub safety: Safety,
+    pub auth: Auth,
     pub report: Report,
 }
 
@@ -105,6 +106,22 @@ pub struct Safety {
     pub blocked_extensions: Vec<String>,
 }
 
+/// Sign-in rate limits of the daemon's API.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Auth {
+    pub session_lifetime_secs: u64,
+    pub session_idle_secs: u64,
+    pub login_free_attempts: u32,
+    pub login_base_delay_secs: u64,
+    pub login_max_delay_secs: u64,
+    pub login_forget_after_secs: u64,
+    pub login_max_tracked: usize,
+    pub account_free_attempts: u32,
+    pub account_base_delay_ms: u64,
+    pub account_max_delay_secs: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
@@ -169,6 +186,9 @@ mod tests {
         [torrent]\nmax_active = 1\nlisten_port = 1\n\
         [extract]\ndelete_archives = true\n\
         [safety]\nblocked_extensions = [\"exe\"]\n\
+        [auth]\nsession_lifetime_secs = 1\nsession_idle_secs = 1\nlogin_free_attempts = 1\nlogin_base_delay_secs = 1\nlogin_max_delay_secs = 1\n\
+        login_forget_after_secs = 1\nlogin_max_tracked = 1\naccount_free_attempts = 1\n\
+        account_base_delay_ms = 1\naccount_max_delay_secs = 1\n\
         [report]\nrecent_jobs = 1\nmax_log_bytes = 1\n";
 
     #[test]
@@ -194,6 +214,12 @@ mod tests {
                 "exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"
             ]
         );
+        assert_eq!(defaults.auth.session_lifetime_secs, 30 * 24 * 60 * 60);
+        assert_eq!(defaults.auth.session_idle_secs, 7 * 24 * 60 * 60);
+        assert_eq!(defaults.auth.login_free_attempts, 5);
+        assert_eq!(defaults.auth.login_max_delay_secs, 15 * 60);
+        assert_eq!(defaults.auth.account_free_attempts, 10);
+        assert_eq!(defaults.auth.account_max_delay_secs, 30);
         assert_eq!(defaults.report.recent_jobs, 50);
         assert_eq!(defaults.report.max_log_bytes, 10 * 1024 * 1024);
     }

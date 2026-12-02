@@ -6,7 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 
 // A placeholder, never a real credential.
-const KEY: &str = "sabnzbd-test-key-placeholder";
+const KEY: &str = "sabnzbd-test-key-placeholder-0000";
 
 const NZB: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">

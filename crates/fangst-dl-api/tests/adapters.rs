@@ -16,7 +16,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 // Placeholder only; never a real credential.
-const KEY: &str = "adapter-test-key-placeholder";
+const KEY: &str = "adapter-test-key-placeholder-0000";
 
 /// Takes `?key=`, lets `/open` through without one, and answers with the job count.
 struct Probe;
@@ -32,6 +32,10 @@ impl ApiAdapter for Probe {
 
     fn mount_path(&self) -> String {
         "/api".to_owned()
+    }
+
+    fn body_limit(&self, path: &str) -> Option<usize> {
+        (path == "/open").then_some(16)
     }
 
     fn credential(&self, request: &HttpRequest) -> Credential {
@@ -286,4 +290,37 @@ async fn adapters_are_not_mounted_unless_enabled() {
     let h = harness(&[], FetchLimits::default()).await;
     let (status, _) = call(&h.app, get(&format!("/api?key={KEY}"))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn adapter_key_guesses_share_the_native_rate_limit() {
+    let h = harness(&[Arc::new(Probe)], FetchLimits::default()).await;
+    // Default limits: five free failures, then the address waits.
+    for _ in 0..6 {
+        assert_eq!(call(&h.app, get("/api?key=nope")).await.1, "wrong");
+    }
+    let (status, _) = call(&h.app, get("/api?key=nope")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        call(&h.app, get(&format!("/api?key={KEY}"))).await.1,
+        "GET / jobs=0",
+        "a good key from a blocked address still works"
+    );
+    let (status, _) = call(&h.app, get("/api/open")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "routes without a credential still answer"
+    );
+}
+
+#[tokio::test]
+async fn an_adapter_caps_the_body_of_its_open_routes() {
+    let h = harness(&[Arc::new(Probe)], FetchLimits::default()).await;
+    let post = |body: &'static str| Request::post("/api/open").body(Body::from(body)).unwrap();
+    assert_eq!(call(&h.app, post("short")).await.0, StatusCode::OK);
+    assert_eq!(
+        call(&h.app, post("longer than sixteen bytes")).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
 }

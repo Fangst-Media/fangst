@@ -326,6 +326,13 @@ pub trait ApiAdapter: Send + Sync {
     /// Where the adapter's routes live, e.g. `/api` for SABnzbd. Starts with `/`, no trailing `/`.
     /// The daemon routes the path itself and everything below it, except its own `/api/v1`.
     fn mount_path(&self) -> String;
+    /// The largest body the adapter takes at `path` (below the mount path), when it is smaller
+    /// than the daemon's own cap. Bodies are read before any credential is checked, so routes
+    /// open to anyone, such as a login form, should name a small limit.
+    fn body_limit(&self, path: &str) -> Option<usize> {
+        let _ = path;
+        None
+    }
     /// Looked at before [`ApiAdapter::handle`]; only requests that pass reach it.
     fn credential(&self, request: &HttpRequest) -> Credential;
     /// The protocol's own answer to a request whose key is missing (`missing`) or wrong.

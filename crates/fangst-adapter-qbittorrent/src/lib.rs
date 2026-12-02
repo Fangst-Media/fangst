@@ -47,6 +47,10 @@ impl ApiAdapter for Qbittorrent {
         "/api/v2".to_owned()
     }
 
+    fn body_limit(&self, path: &str) -> Option<usize> {
+        (path == "/auth/login").then_some(MAX_LOGIN_BODY_BYTES)
+    }
+
     fn credential(&self, request: &HttpRequest) -> Credential {
         // qBittorrent refuses a request from another site before looking at its credentials;
         // `rejected` turns this into the 401 it answers with.
@@ -112,6 +116,10 @@ impl ApiAdapter for Qbittorrent {
     }
 }
 
+/// A login form holds a username and a password, both far below this; it is read before anyone is
+/// signed in, so it gets no more room than that.
+const MAX_LOGIN_BODY_BYTES: usize = 8 * 1024;
+
 fn api_key(request: &HttpRequest) -> Option<String> {
     let bearer = request.header("authorization").and_then(|value| {
         let (scheme, key) = value.trim().split_once(' ')?;
@@ -165,6 +173,15 @@ fn cross_site(request: &HttpRequest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_login_form_gets_a_small_body_limit() {
+        assert_eq!(
+            Qbittorrent.body_limit("/auth/login"),
+            Some(MAX_LOGIN_BODY_BYTES)
+        );
+        assert_eq!(Qbittorrent.body_limit("/torrents/add"), None);
+    }
 
     fn request(headers: &[(&str, &str)]) -> HttpRequest {
         HttpRequest {

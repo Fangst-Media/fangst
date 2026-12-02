@@ -24,7 +24,10 @@ mod progress;
 mod seeding;
 mod service;
 mod torrent;
-pub use auth::{Auth, ENVIRONMENT_KEY, FIRST_USER, MIN_PASSWORD_CHARS, Secrets, User};
+pub use auth::{
+    Auth, ENVIRONMENT_KEY, FIRST_USER, MAX_USERNAME_BYTES, MIN_API_KEY_CHARS, MIN_PASSWORD_CHARS,
+    Secrets, User,
+};
 pub use notify::{Notifications, free_space};
 use progress::Meter;
 pub use progress::Progress;

@@ -130,9 +130,19 @@ struct ServeArgs {
     /// Turn on an optional provider (post-processor, notifier, API adapter) by its id. Repeatable.
     #[arg(long = "enable", value_name = "ID")]
     enabled_providers: Vec<String>,
-    /// Mark the session cookie Secure; use when the API is only reached over HTTPS.
+    /// Mark the session cookie Secure and name it `__Host-fangst_session`; use when the API is
+    /// only reached over HTTPS. Cookies ignore ports either way: any other service on the same
+    /// host name gets the cookie too, so run the daemon on a host name of its own.
     #[arg(long)]
     secure_cookie: bool,
+    /// Address of a reverse proxy in front of the daemon, such as `10.0.0.2`; a network
+    /// (`10.0.0.0/24`) works too, but every address in it is then trusted, so name the proxy's own
+    /// address where you can. Requests from it are counted against the client it names in
+    /// `X-Forwarded-For` for the sign-in rate limits, instead of all sharing the proxy's address.
+    /// Repeatable; leave it out when nothing sits in front, or anyone could pick the address they
+    /// are counted as.
+    #[arg(long = "trusted-proxy", value_name = "ADDR_OR_CIDR", value_parser = fangst_dl_api::parse_trusted_proxy)]
+    trusted_proxies: Vec<fangst_dl_api::IpNet>,
     #[command(flatten)]
     usenet: UsenetArgs,
     #[command(flatten)]
@@ -263,10 +273,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
             args.api_key_env
         )
     })?;
-    if api_key.len() < 16 {
+    if api_key.chars().count() < fangst_downloads::MIN_API_KEY_CHARS {
         bail!(
-            "the API key in {} must be at least 16 characters",
-            args.api_key_env
+            "the API key in {} must be at least {} characters; `openssl rand -hex 24` makes one",
+            args.api_key_env,
+            fangst_downloads::MIN_API_KEY_CHARS
         );
     }
     let defaults = fangst_core::defaults::Defaults::builtin()?;
@@ -330,7 +341,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
 
     let settings = fangst_dl_api::AuthSettings {
         secure_cookie: args.secure_cookie,
-        ..fangst_dl_api::AuthSettings::default()
+        trusted_proxies: args.trusted_proxies.clone(),
+        ..fangst_dl_api::AuthSettings::from(&defaults.auth)
     };
     let app = fangst_dl_api::router_with_adapters(
         service.clone(),

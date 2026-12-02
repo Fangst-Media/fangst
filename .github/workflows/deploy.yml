@@ -25,7 +25,7 @@ permissions:
 env:
   HELM_VERSION: v4.3.2
   # Throwaway key for the smoke tests; nothing outside the runner sees it.
-  FANGST_API_KEY: ci-smoke-key-0123456789
+  FANGST_API_KEY: ci-smoke-e27d0eb63ce89904f649e7fbab197d38ba17d0b23cb97d70
 
 jobs:
   chart:

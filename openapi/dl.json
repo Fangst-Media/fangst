@@ -15,7 +15,7 @@
         "tags": [
           "auth"
         ],
-        "description": "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`.",
+        "description": "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`; repeated failures against one account name, from any address, make the answer take longer.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -33,6 +33,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UserDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The username is longer than any account can have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1509,7 +1519,8 @@
       "session": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "fangst_session"
+        "name": "fangst_session",
+        "description": "Set by /api/v1/auth/login. Named `__Host-fangst_session` when the daemon runs with `--secure-cookie`."
       }
     }
   },

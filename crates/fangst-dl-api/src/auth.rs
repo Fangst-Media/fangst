@@ -16,25 +16,54 @@ use utoipa::ToSchema;
 
 use crate::limit::LoginLimits;
 use crate::{ApiError, ApiState, busy, error, internal};
+use ipnet::IpNet;
 
 pub(crate) const SESSION_COOKIE: &str = "fangst_session";
+/// The cookie's name with `--secure-cookie`. Browsers only accept a `__Host-` cookie that is
+/// `Secure`, has `Path=/` and no `Domain`, so a sibling subdomain can't set or overwrite it.
+pub(crate) const HOST_SESSION_COOKIE: &str = "__Host-fangst_session";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthSettings {
+    /// How long a session lasts at most, however often it is used.
     pub session_lifetime: Duration,
-    /// Mark the session cookie `Secure`. Turn on when the daemon is only reached over HTTPS;
-    /// browsers then refuse to send the cookie over plain HTTP.
+    /// How long a session may go unused before it ends.
+    pub session_idle: Duration,
+    /// Mark the session cookie `Secure` and name it `__Host-fangst_session`. Turn on when the
+    /// daemon is only reached over HTTPS; browsers then refuse to send the cookie over plain HTTP.
     pub secure_cookie: bool,
     pub login: LoginLimits,
+    /// Reverse proxies whose `X-Forwarded-For` is believed. Empty: every caller is the TCP peer.
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+impl From<&fangst_core::defaults::Auth> for AuthSettings {
+    fn from(d: &fangst_core::defaults::Auth) -> Self {
+        Self {
+            session_lifetime: Duration::from_secs(d.session_lifetime_secs),
+            session_idle: Duration::from_secs(d.session_idle_secs),
+            secure_cookie: false,
+            login: LoginLimits::from(d),
+            trusted_proxies: Vec::new(),
+        }
+    }
 }
 
 impl Default for AuthSettings {
+    /// The values in the built-in `defaults.toml`, over plain HTTP with no trusted proxies.
     fn default() -> Self {
-        Self {
-            // A month keeps a home server's browser signed in without asking every week.
-            session_lifetime: Duration::from_hours(30 * 24),
-            secure_cookie: false,
-            login: LoginLimits::default(),
+        let defaults = fangst_core::defaults::Defaults::builtin()
+            .expect("the built-in defaults parse; fangst-core's tests check it");
+        Self::from(&defaults.auth)
+    }
+}
+
+impl AuthSettings {
+    pub(crate) fn cookie_name(&self) -> &'static str {
+        if self.secure_cookie {
+            HOST_SESSION_COOKIE
+        } else {
+            SESSION_COOKIE
         }
     }
 }
@@ -48,10 +77,11 @@ pub(crate) struct Caller {
 
 pub(crate) async fn require_user(
     State(state): State<ApiState>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let credential = credential(&request);
+    let credential = credential(&request, &state.settings);
     // SameSite=Strict stops other sites, but not other origins on the same site: another port on
     // this host, or a sibling subdomain such as another app behind the same domain. Those can
     // send the cookie, so a cookie may only change state, or open the event stream, when the
@@ -59,6 +89,16 @@ pub(crate) async fn require_user(
     let cross_origin = matches!(credential, Some(Credential::Session(_)))
         && needs_same_origin(request.method(), request.uri())
         && !same_origin(request.headers(), request.uri());
+    let client = client(
+        connect.as_ref().map(|Extension(c)| c),
+        request.headers(),
+        &state.settings,
+    );
+    let presented = credential.is_some();
+    let session = match &credential {
+        Some(Credential::Session(token)) => Some(token.clone()),
+        _ => None,
+    };
     match identify(&state, credential).await {
         Ok(Some(_)) if cross_origin => error(
             StatusCode::FORBIDDEN,
@@ -68,12 +108,53 @@ pub(crate) async fn require_user(
             request.extensions_mut().insert(caller);
             next.run(request).await
         }
-        Ok(None) => error(
-            StatusCode::UNAUTHORIZED,
-            "missing or wrong X-Api-Key header or session",
-        ),
+        Ok(None) => {
+            if presented {
+                match count_unknown(&state, client, session.as_deref()).await {
+                    Ok(Some(wait)) => return too_many(wait),
+                    Ok(None) => {}
+                    Err(e) => return internal(&e),
+                }
+            }
+            let mut response = error(
+                StatusCode::UNAUTHORIZED,
+                "missing or wrong X-Api-Key header or session",
+            );
+            if session.is_some() {
+                // Stops the browser sending a cookie that no longer opens anything.
+                response.headers_mut().insert(
+                    header::SET_COOKIE,
+                    set_cookie(&state.settings, "", Duration::ZERO),
+                );
+            }
+            response
+        }
         Err(e) => internal(&e),
     }
+}
+
+/// Called when a credential matched nothing. While `client` waits out the limit this says how
+/// long, and nothing more is counted; otherwise the failure is counted. Credentials are looked up
+/// before this, so a good key or session works from a blocked address: a stale key in one tool, or
+/// a stranger behind the same NAT or proxy, must not cut off every other tool there. Keys and
+/// session tokens are too long to guess, so answering the lookup gives a guesser nothing useful.
+/// A session that existed and has ended is an old cookie, not a guess, and doesn't count.
+pub(crate) async fn count_unknown(
+    state: &ApiState,
+    client: IpAddr,
+    session: Option<&str>,
+) -> Result<Option<Duration>, QueueError> {
+    if let Some(wait) = state.limiter.blocked(client, Instant::now()) {
+        return Ok(Some(wait));
+    }
+    let known = match session {
+        Some(token) => state.auth.session_known(token).await?,
+        None => false,
+    };
+    if !known {
+        state.limiter.lookup_failed(client, Instant::now());
+    }
+    Ok(None)
 }
 
 enum Credential {
@@ -81,7 +162,7 @@ enum Credential {
     Session(String),
 }
 
-fn credential(request: &Request) -> Option<Credential> {
+fn credential(request: &Request, settings: &AuthSettings) -> Option<Credential> {
     let header = request
         .headers()
         .get("x-api-key")
@@ -99,7 +180,7 @@ fn credential(request: &Request) -> Option<Credential> {
     header
         .or(query)
         .map(Credential::ApiKey)
-        .or_else(|| session_cookie(request.headers()).map(Credential::Session))
+        .or_else(|| session_cookie(request.headers(), settings).map(Credential::Session))
 }
 
 async fn identify(
@@ -113,16 +194,14 @@ async fn identify(
                 session: None,
             }))
         }
-        Some(Credential::Session(token)) => {
-            Ok(state
-                .auth
-                .user_for_session(&token)
-                .await?
-                .map(|user| Caller {
-                    user,
-                    session: Some(token),
-                }))
-        }
+        Some(Credential::Session(token)) => Ok(state
+            .auth
+            .user_for_session(&token, state.settings.session_idle)
+            .await?
+            .map(|user| Caller {
+                user,
+                session: Some(token),
+            })),
         None => Ok(None),
     }
 }
@@ -160,7 +239,8 @@ fn same_origin(headers: &HeaderMap, uri: &Uri) -> bool {
     target.is_some_and(|target| target.eq_ignore_ascii_case(origin_authority))
 }
 
-fn session_cookie(headers: &HeaderMap) -> Option<String> {
+fn session_cookie(headers: &HeaderMap, settings: &AuthSettings) -> Option<String> {
+    let wanted = settings.cookie_name();
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -168,7 +248,7 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
         .flat_map(|v| v.split(';'))
         .find_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
-            (name == SESSION_COOKIE && !value.is_empty()).then(|| value.to_owned())
+            (name == wanted && !value.is_empty()).then(|| value.to_owned())
         })
 }
 
@@ -179,18 +259,25 @@ fn set_cookie(settings: &AuthSettings, token: &str, max_age: Duration) -> Header
         ""
     };
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        "{}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        settings.cookie_name(),
         max_age.as_secs()
     ))
     .expect("cookie is ASCII")
 }
 
-pub(crate) fn client(connect: Option<&ConnectInfo<SocketAddr>>) -> IpAddr {
+/// The address rate limits count against: the TCP peer, or the client a trusted proxy names.
+pub(crate) fn client(
+    connect: Option<&ConnectInfo<SocketAddr>>,
+    headers: &HeaderMap,
+    settings: &AuthSettings,
+) -> IpAddr {
     // Without connection info (in-process tests) every caller shares one bucket.
-    connect.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip())
+    let peer = connect.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip());
+    crate::proxy::client_address(peer, headers, &settings.trusted_proxies)
 }
 
-fn too_many(wait: Duration) -> Response {
+pub(crate) fn too_many(wait: Duration) -> Response {
     // Round up so a client that waits exactly this long is let through.
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     let mut response = error(
@@ -231,9 +318,10 @@ const WRONG_LOGIN: &str = "wrong username or password";
     path = "/api/v1/auth/login",
     security(()),
     request_body = LoginRequest,
-    description = "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`.",
+    description = "Sets an HttpOnly session cookie. Repeated failures from one address are slowed down with 429 and `Retry-After`; repeated failures against one account name, from any address, make the answer take longer.",
     responses(
         (status = 200, body = UserDto),
+        (status = 400, body = ApiError, description = "The username is longer than any account can have"),
         (status = 401, body = ApiError),
         (status = 429, body = ApiError),
         (status = 503, body = ApiError, description = "Too many password checks at once; retry after `Retry-After`")
@@ -242,14 +330,30 @@ const WRONG_LOGIN: &str = "wrong username or password";
 pub(crate) async fn login(
     State(state): State<ApiState>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
-    let client = client(connect.as_ref().map(|Extension(c)| c));
-    if let Err(wait) = state
+    let client = client(
+        connect.as_ref().map(|Extension(c)| c),
+        &headers,
+        &state.settings,
+    );
+    // No account has such a name, and the limiter must not keep one around.
+    if body.username.len() > fangst_downloads::MAX_USERNAME_BYTES {
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "the username must be at most {} bytes",
+                fangst_downloads::MAX_USERNAME_BYTES
+            ),
+        );
+    }
+    match state
         .limiter
         .attempt(client, &body.username, Instant::now())
     {
-        return too_many(wait);
+        Ok(hold) => tokio::time::sleep(hold).await,
+        Err(wait) => return too_many(wait),
     }
     let user = match state.auth.login(&body.username, &body.password).await {
         Ok(Some(user)) => user,
@@ -267,7 +371,11 @@ pub(crate) async fn login(
         .succeeded(client, &body.username, Instant::now());
     let token = match state
         .auth
-        .start_session(user.id, state.settings.session_lifetime)
+        .start_session(
+            user.id,
+            state.settings.session_lifetime,
+            state.settings.session_idle,
+        )
         .await
     {
         Ok(token) => token,
@@ -294,7 +402,7 @@ pub(crate) async fn login(
     responses((status = 204))
 )]
 pub(crate) async fn logout(State(state): State<ApiState>, headers: HeaderMap) -> Response {
-    if let Some(token) = session_cookie(&headers)
+    if let Some(token) = session_cookie(&headers, &state.settings)
         && let Err(e) = state.auth.end_session(&token).await
     {
         return internal(&e);
@@ -345,6 +453,7 @@ pub(crate) async fn change_password(
     State(state): State<ApiState>,
     Extension(caller): Extension<Caller>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<PasswordChange>,
 ) -> Response {
     let user_id = caller.user.id;
@@ -354,10 +463,15 @@ pub(crate) async fn change_password(
     };
     if has_password {
         // A stolen session or key must not be enough to guess the password and take the account.
-        let client = client(connect.as_ref().map(|Extension(c)| c));
+        let client = client(
+            connect.as_ref().map(|Extension(c)| c),
+            &headers,
+            &state.settings,
+        );
         let account = caller.user.username.as_str();
-        if let Err(wait) = state.limiter.attempt(client, account, Instant::now()) {
-            return too_many(wait);
+        match state.limiter.attempt(client, account, Instant::now()) {
+            Ok(hold) => tokio::time::sleep(hold).await,
+            Err(wait) => return too_many(wait),
         }
         let current = body.current_password.as_deref().unwrap_or_default();
         match state.auth.check_password(user_id, current).await {
@@ -380,7 +494,11 @@ pub(crate) async fn change_password(
     if caller.session.is_some() {
         match state
             .auth
-            .start_session(user_id, state.settings.session_lifetime)
+            .start_session(
+                user_id,
+                state.settings.session_lifetime,
+                state.settings.session_idle,
+            )
             .await
         {
             Ok(token) => {

@@ -99,7 +99,7 @@ fn request(addr: &str, method: &str, path: &str, key: Option<&str>, json: &str) 
     (status, response)
 }
 
-const KEY: &str = "a-long-enough-test-key";
+const KEY: &str = "a-long-enough-test-key-placeholder";
 
 /// Adds a magnet link no peer can be found for, waits until the job has failed or `wait` passes,
 /// and returns the job as the API shows it.
@@ -174,7 +174,12 @@ fn boots_with_nothing_optional_and_answers_health() {
     assert!(body.contains("\"status\":\"ok\""));
     assert_eq!(http(&daemon.addr, "/api/v1/jobs", None).0, 401);
     assert_eq!(
-        http(&daemon.addr, "/api/v1/jobs", Some("a-long-enough-test-key")).0,
+        http(
+            &daemon.addr,
+            "/api/v1/jobs",
+            Some("a-long-enough-test-key-placeholder")
+        )
+        .0,
         200
     );
     assert!(dir.path().join("downloads.db").exists());
@@ -289,21 +294,31 @@ fn reset_password_refuses_unknown_users_wrong_folders_and_argv_passwords() {
 }
 
 #[test]
-fn refuses_a_short_api_key() {
+fn refuses_an_api_key_under_32_characters() {
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_fangst-dl"))
-        .args([
-            "serve",
-            "--data-dir",
-            dir.path().to_str().unwrap(),
-            "--listen",
-            "127.0.0.1:0",
-        ])
-        .env("FANGST_API_KEY", "short")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("at least 16 characters"));
+    // 31 characters, one short; multi-byte characters count once each.
+    for short in [
+        "0123456789012345678901234567890",
+        "æøå-012345678901234567890123456",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fangst-dl"))
+            .args([
+                "serve",
+                "--data-dir",
+                dir.path().to_str().unwrap(),
+                "--listen",
+                "127.0.0.1:0",
+            ])
+            .env("FANGST_API_KEY", short)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{short}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("at least 32 characters"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

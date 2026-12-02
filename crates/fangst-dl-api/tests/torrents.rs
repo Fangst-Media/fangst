@@ -14,7 +14,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 // Placeholder only; never a real credential.
-const KEY: &str = "torrent-test-key-placeholder";
+const KEY: &str = "torrent-test-key-placeholder-0000";
 const HASH: &str = "cab507494d02ebb1178b38f2e9d7be299c86b862";
 
 struct Harness {

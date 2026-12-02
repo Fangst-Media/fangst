@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 // Placeholders only; never real credentials.
-const KEY: &str = "environment-key-placeholder";
+const KEY: &str = "environment-key-placeholder-00000";
 const PASSWORD: &str = "placeholder-password";
 
 struct Harness {
@@ -25,6 +25,10 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with_hash_slots(slots: usize) -> Harness {
+    harness_with(slots, |_| {}).await
+}
+
+async fn harness_with(slots: usize, adjust: impl FnOnce(&mut AuthSettings)) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
     let auth = Auth::with_hash_slots(
@@ -56,7 +60,7 @@ async fn harness_with_hash_slots(slots: usize) -> Harness {
         },
         post_processors: Vec::new(),
     };
-    let settings = AuthSettings {
+    let mut settings = AuthSettings {
         login: LoginLimits {
             free_attempts: 3,
             // Long enough that a slow CI runner never sees the wait run out between two requests.
@@ -65,6 +69,7 @@ async fn harness_with_hash_slots(slots: usize) -> Harness {
         },
         ..AuthSettings::default()
     };
+    adjust(&mut settings);
     Harness {
         app: router(Service::new(runner), auth, settings),
         _dir: dir,
@@ -553,4 +558,269 @@ async fn auth_logins_past_the_hashing_limit_get_503() {
         }
     }
     assert!(busy >= 1, "with one slot, parallel logins are refused");
+}
+
+#[tokio::test]
+async fn auth_rate_limit_counts_the_client_a_trusted_proxy_names() {
+    let h = harness_with(4, |s| {
+        s.trusted_proxies = vec![fangst_dl_api::parse_trusted_proxy("10.0.0.0/8").unwrap()];
+    })
+    .await;
+    set_first_password(&h).await;
+    let via_proxy = |client: &'static str| {
+        let h = &h;
+        async move {
+            send(
+                h,
+                "POST",
+                "/api/v1/auth/login",
+                Call {
+                    json: Some(
+                        serde_json::json!({"username": "admin", "password": "guess-guess-guess"}),
+                    ),
+                    from: Some("10.0.0.2:4000"),
+                    headers: vec![("x-forwarded-for", client)],
+                    ..Call::default()
+                },
+            )
+            .await
+            .status
+        }
+    };
+    for _ in 0..4 {
+        assert_eq!(via_proxy("198.51.100.7").await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        via_proxy("198.51.100.7").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        via_proxy("203.0.113.9").await,
+        StatusCode::UNAUTHORIZED,
+        "another client behind the same proxy is not blocked"
+    );
+    assert_eq!(
+        via_proxy("203.0.113.9, 198.51.100.7").await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a forged left-most hop does not escape the limit"
+    );
+
+    // Not from a trusted proxy: the header is ignored and the peer is counted.
+    let direct = send(
+        &h,
+        "POST",
+        "/api/v1/auth/login",
+        Call {
+            json: Some(serde_json::json!({"username": "admin", "password": PASSWORD})),
+            from: Some("192.0.2.50:4000"),
+            headers: vec![("x-forwarded-for", "198.51.100.7")],
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(direct.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_guesses_from_many_addresses_hold_sign_in_to_that_account() {
+    // The hold runs from the previous attempt's start, and a debug-build Argon2 check eats part
+    // of it, so it is long and the assertion below loose.
+    let hold = Duration::from_secs(3);
+    let h = harness_with(4, |s| {
+        s.login.account_free_attempts = 2;
+        s.login.account_base_delay = hold;
+        s.login.account_max_delay = hold;
+    })
+    .await;
+    set_first_password(&h).await;
+    for i in 0..3 {
+        let reply = login(
+            &h,
+            "admin",
+            "guess-guess-guess",
+            &format!("198.51.100.{i}:1"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+    let started = std::time::Instant::now();
+    let owner = login(&h, "admin", PASSWORD, "203.0.113.9:1").await;
+    assert_eq!(owner.status, StatusCode::OK, "held, not refused");
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn auth_wrong_api_keys_and_session_tokens_are_rate_limited() {
+    let h = harness().await;
+    let me = |key: Option<&'static str>, cookie: Option<&'static str>, from: &'static str| {
+        let h = &h;
+        async move {
+            send(
+                h,
+                "GET",
+                "/api/v1/auth/me",
+                Call {
+                    key,
+                    cookie,
+                    from: Some(from),
+                    ..Call::default()
+                },
+            )
+            .await
+        }
+    };
+    let guesser = "198.51.100.7:4000";
+    for _ in 0..2 {
+        assert_eq!(
+            me(Some("wrong-key"), None, guesser).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let forged = me(None, Some("fangst_session=forged"), guesser).await;
+    assert_eq!(forged.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        forged.set_cookie.unwrap().contains("Max-Age=0"),
+        "a cookie that opens nothing is cleared"
+    );
+    assert_eq!(
+        me(Some("wrong-key"), None, guesser).await.status,
+        StatusCode::UNAUTHORIZED,
+        "the attempt that crosses the limit is still looked up"
+    );
+    let blocked = me(Some("wrong-key"), None, guesser).await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(blocked.retry_after.is_some());
+    assert_eq!(
+        me(Some(KEY), None, guesser).await.status,
+        StatusCode::OK,
+        "a good key from a shared, blocked address still works"
+    );
+    assert_eq!(
+        login(&h, "admin", PASSWORD, guesser).await.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "the same limit guards the password sign-in"
+    );
+
+    let other = "203.0.113.9:4000";
+    assert_eq!(me(Some(KEY), None, other).await.status, StatusCode::OK);
+    assert_eq!(
+        me(None, None, other).await.status,
+        StatusCode::UNAUTHORIZED,
+        "no credential at all is not a guess"
+    );
+    for _ in 0..5 {
+        me(None, None, other).await;
+    }
+    assert_eq!(me(Some(KEY), None, other).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_an_ended_session_cookie_is_not_counted_as_a_guess() {
+    let h = harness_with(4, |s| s.session_lifetime = Duration::ZERO).await;
+    let ended = signed_in(&h).await;
+    for _ in 0..6 {
+        let reply = send(
+            &h,
+            "GET",
+            "/api/v1/auth/me",
+            Call {
+                cookie: Some(&ended),
+                ..Call::default()
+            },
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+    let key = send(
+        &h,
+        "GET",
+        "/api/v1/auth/me",
+        Call {
+            key: Some(KEY),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(key.status, StatusCode::OK, "{}", key.body);
+}
+
+#[tokio::test]
+async fn auth_secure_cookie_is_host_only() {
+    let h = harness_with(4, |s| s.secure_cookie = true).await;
+    set_first_password(&h).await;
+    let set_cookie = login(&h, "admin", PASSWORD, "192.0.2.1:1")
+        .await
+        .set_cookie
+        .unwrap();
+    assert!(
+        set_cookie.starts_with("__Host-fangst_session="),
+        "{set_cookie}"
+    );
+    for attribute in ["Secure", "Path=/", "HttpOnly", "SameSite=Strict"] {
+        assert!(set_cookie.contains(attribute), "{set_cookie}");
+    }
+    assert!(!set_cookie.contains("Domain"), "{set_cookie}");
+
+    let cookie = cookie_pair(&set_cookie);
+    let me = |cookie: String| {
+        let h = &h;
+        async move {
+            send(
+                h,
+                "GET",
+                "/api/v1/auth/me",
+                Call {
+                    cookie: Some(&cookie),
+                    ..Call::default()
+                },
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(me(cookie.clone()).await, StatusCode::OK);
+    let token = cookie.split_once('=').unwrap().1;
+    assert_eq!(
+        me(format!("fangst_session={token}")).await,
+        StatusCode::UNAUTHORIZED,
+        "the unprefixed name, which a sibling subdomain could set, is not read"
+    );
+
+    let out = send(
+        &h,
+        "POST",
+        "/api/v1/auth/logout",
+        Call {
+            cookie: Some(&cookie),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert!(
+        out.set_cookie
+            .unwrap()
+            .starts_with("__Host-fangst_session=;"),
+        "logout clears the same cookie"
+    );
+    assert_eq!(me(cookie).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn auth_overlong_usernames_are_refused_without_being_counted() {
+    let h = harness().await;
+    set_first_password(&h).await;
+    let long_name = "u".repeat(fangst_downloads::MAX_USERNAME_BYTES + 1);
+    for _ in 0..10 {
+        let reply = login(&h, &long_name, PASSWORD, "198.51.100.7:1").await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    assert_eq!(
+        login(&h, "admin", PASSWORD, "198.51.100.7:1").await.status,
+        StatusCode::OK,
+        "refused names don't use up the address's attempts"
+    );
 }

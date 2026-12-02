@@ -334,11 +334,16 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
         parts
             .extensions
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>(),
+        &parts.headers,
+        &state.settings,
     );
-    let Ok(body) = axum::body::to_bytes(body, MAX_NZB_BYTES).await else {
+    let path = parts.uri.path().strip_prefix(mount.as_str()).unwrap_or("");
+    let limit = adapter
+        .body_limit(if path.is_empty() { "/" } else { path })
+        .map_or(MAX_NZB_BYTES, |l| l.min(MAX_NZB_BYTES));
+    let Ok(body) = axum::body::to_bytes(body, limit).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let path = parts.uri.path().strip_prefix(mount.as_str()).unwrap_or("");
     let request = HttpRequest {
         method: parts.method.as_str().to_owned(),
         path: if path.is_empty() {
@@ -359,15 +364,20 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
             .collect(),
         body: body.to_vec(),
     };
-    let known = match adapter.credential(&request) {
+    let credential = adapter.credential(&request);
+    let mut session = None;
+    let known = match credential {
         Credential::NotNeeded => Ok(Some(())),
         Credential::Missing => return into_response(adapter.rejected(&request, true)),
         Credential::ApiKey(key) => state.auth.user_for_api_key(&key).await.map(|u| u.map(drop)),
-        Credential::Session(token) => state
-            .auth
-            .user_for_session(&token)
-            .await
-            .map(|u| u.map(drop)),
+        Credential::Session(token) => {
+            let user = state
+                .auth
+                .user_for_session(&token, state.settings.session_idle)
+                .await;
+            session = Some(token);
+            user.map(|u| u.map(drop))
+        }
         Credential::Login { username, password } => {
             return match login(&state, client, &username, &password).await {
                 Ok(outcome) => into_response(adapter.logged_in(&request, outcome)),
@@ -377,7 +387,14 @@ async fn serve(state: ApiState, adapter: Arc<dyn ApiAdapter>, request: Request) 
     };
     match known {
         Ok(Some(())) => {}
-        Ok(None) => return into_response(adapter.rejected(&request, false)),
+        Ok(None) => {
+            match crate::auth::count_unknown(&state, client, session.as_deref()).await {
+                Ok(Some(wait)) => return crate::auth::too_many(wait),
+                Ok(None) => {}
+                Err(e) => return crate::internal(&e),
+            }
+            return into_response(adapter.rejected(&request, false));
+        }
         Err(e) => return crate::internal(&e),
     }
     let jobs: Arc<dyn Jobs> = Arc::new(state.jobs.clone());
@@ -394,10 +411,17 @@ async fn login(
     password: &str,
 ) -> Result<LoginOutcome, QueueError> {
     let now = std::time::Instant::now;
-    if let Err(wait) = state.limiter.attempt(client, username, now()) {
-        // Round up so a client that waits exactly this long is let through.
-        let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-        return Ok(LoginOutcome::RetryLater { seconds });
+    // No account has such a name, and the limiter must not keep one around.
+    if username.len() > fangst_downloads::MAX_USERNAME_BYTES {
+        return Ok(LoginOutcome::Refused);
+    }
+    match state.limiter.attempt(client, username, now()) {
+        Ok(hold) => tokio::time::sleep(hold).await,
+        Err(wait) => {
+            // Round up so a client that waits exactly this long is let through.
+            let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            return Ok(LoginOutcome::RetryLater { seconds });
+        }
     }
     let user = match state.auth.user_for_api_key(password).await? {
         Some(user) => Some(user),
@@ -415,7 +439,10 @@ async fn login(
     };
     state.limiter.succeeded(client, username, now());
     let lifetime = state.settings.session_lifetime;
-    let session = state.auth.start_session(user.id, lifetime).await?;
+    let session = state
+        .auth
+        .start_session(user.id, lifetime, state.settings.session_idle)
+        .await?;
     Ok(LoginOutcome::Accepted {
         session,
         lifetime_secs: lifetime.as_secs(),

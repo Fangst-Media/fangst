@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 // Placeholders, never real credentials. Each is distinctive so a hit can only mean a leak.
-const API_KEY: &str = "report-api-key-4d7e19c2";
+const API_KEY: &str = "report-api-key-4d7e19c2-9b31f0a6-e57c28d4";
 const NNTP_USER: &str = "nntp-user-3f9a";
 const NNTP_PASSWORD: &str = "nntp-password-a61b";
 const STORED_SECRET: &str = "stored-secret-77c0";
@@ -96,7 +96,11 @@ async fn seed(data_dir: &Path) -> Vec<String> {
         .unwrap();
     let user = auth.bootstrap(API_KEY).await.unwrap();
     let session = auth
-        .start_session(user.id, Duration::from_secs(3600))
+        .start_session(
+            user.id,
+            Duration::from_secs(3600),
+            Duration::from_secs(3600),
+        )
         .await
         .unwrap();
     fangst_downloads::Secrets::new(&store, key)
