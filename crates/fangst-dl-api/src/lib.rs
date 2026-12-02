@@ -57,7 +57,7 @@ struct ApiState {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Fangst download daemon", description = "Native API of fangst-dl."),
-    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, servers::test_server, servers::list_servers, servers::add_server, servers::update_server, servers::delete_server, connection::connection, setup::status, setup::complete, setup::folders, setup::check_folders, setup::save_folders),
+    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, servers::test_server, servers::list_servers, servers::add_server, servers::update_server, servers::delete_server, connection::connection, setup::setup_status, setup::complete_setup, setup::get_folders, setup::check_folders, setup::save_folders),
     components(schemas(Health, JobDto, EventDto, ApiError, ChangeDto, JobStatus, JobKind, TorrentStatusDto, TorrentFileDto, CategoryChange, SeedingLimitsDto, CategorySeedingDto, AddJobLink, AddJobUrl, AddJobMagnet, ServerTestRequest, ServerTestResult, ServerDto, ServerInput, ServerUpdate, ConnectionDto, AdapterDto, SetupStatus, FoldersInput, FoldersDto, FolderStatus, FolderCheckResult, UserDto, LoginRequest, PasswordChange)),
     modifiers(&ApiKeyScheme),
     security(("api_key" = []), ("session" = []))
@@ -172,10 +172,10 @@ pub fn router_with_adapters(
         .route("/api/v1/events", get(events))
         .route("/api/v1/servers/test", post(servers::test_server))
         .route("/api/v1/connection", get(connection::connection))
-        .route("/api/v1/setup/complete", post(setup::complete))
+        .route("/api/v1/setup/complete", post(setup::complete_setup))
         .route(
             "/api/v1/settings/folders",
-            get(setup::folders).put(setup::save_folders),
+            get(setup::get_folders).put(setup::save_folders),
         )
         .route("/api/v1/settings/folders/check", post(setup::check_folders))
         .route(
@@ -194,7 +194,7 @@ pub fn router_with_adapters(
         ));
     let mut app = Router::new()
         .route("/api/v1/health", get(health))
-        .route("/api/v1/setup", get(setup::status))
+        .route("/api/v1/setup", get(setup::setup_status))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/logout", post(auth::logout))
         // Keeps unknown native paths native when an adapter is mounted at `/api`.

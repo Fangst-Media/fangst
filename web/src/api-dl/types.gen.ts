@@ -999,25 +999,25 @@ export type UpdateServerResponses = {
 
 export type UpdateServerResponse = UpdateServerResponses[keyof UpdateServerResponses];
 
-export type FoldersData = {
+export type GetFoldersData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/v1/settings/folders';
 };
 
-export type FoldersErrors = {
+export type GetFoldersErrors = {
     401: ApiError;
     404: ApiError;
 };
 
-export type FoldersError = FoldersErrors[keyof FoldersErrors];
+export type GetFoldersError = GetFoldersErrors[keyof GetFoldersErrors];
 
-export type FoldersResponses = {
+export type GetFoldersResponses = {
     200: FoldersDto;
 };
 
-export type FoldersResponse = FoldersResponses[keyof FoldersResponses];
+export type GetFoldersResponse = GetFoldersResponses[keyof GetFoldersResponses];
 
 export type SaveFoldersData = {
     body: FoldersInput;
@@ -1068,35 +1068,35 @@ export type CheckFoldersResponses = {
 
 export type CheckFoldersResponse = CheckFoldersResponses[keyof CheckFoldersResponses];
 
-export type StatusData = {
+export type SetupStatusData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/v1/setup';
 };
 
-export type StatusResponses = {
+export type SetupStatusResponses = {
     200: SetupStatus;
 };
 
-export type StatusResponse = StatusResponses[keyof StatusResponses];
+export type SetupStatusResponse = SetupStatusResponses[keyof SetupStatusResponses];
 
-export type CompleteData = {
+export type CompleteSetupData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/v1/setup/complete';
 };
 
-export type CompleteErrors = {
+export type CompleteSetupErrors = {
     401: ApiError;
     404: ApiError;
 };
 
-export type CompleteError = CompleteErrors[keyof CompleteErrors];
+export type CompleteSetupError = CompleteSetupErrors[keyof CompleteSetupErrors];
 
-export type CompleteResponses = {
+export type CompleteSetupResponses = {
     204: void;
 };
 
-export type CompleteResponse = CompleteResponses[keyof CompleteResponses];
+export type CompleteSetupResponse = CompleteSetupResponses[keyof CompleteSetupResponses];

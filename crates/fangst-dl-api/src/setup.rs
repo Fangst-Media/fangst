@@ -131,7 +131,7 @@ fn control(state: &ApiState) -> Option<Arc<dyn SetupControl>> {
     description = "Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first.",
     responses((status = 200, body = SetupStatus))
 )]
-pub(crate) async fn status(State(state): State<ApiState>) -> Response {
+pub(crate) async fn setup_status(State(state): State<ApiState>) -> Response {
     let owner_has_password = match state.auth.user_by_name(fangst_downloads::FIRST_USER).await {
         Ok(Some(owner)) => match state.auth.has_password(owner.id).await {
             Ok(has) => has,
@@ -161,7 +161,7 @@ pub(crate) async fn status(State(state): State<ApiState>) -> Response {
     description = "Marks the first-run setup as done, so the web UI stops showing it.",
     responses((status = 204), (status = 401, body = ApiError), (status = 404, body = ApiError))
 )]
-pub(crate) async fn complete(State(state): State<ApiState>) -> Response {
+pub(crate) async fn complete_setup(State(state): State<ApiState>) -> Response {
     let Some(control) = control(&state) else {
         return no_control();
     };
@@ -177,7 +177,7 @@ pub(crate) async fn complete(State(state): State<ApiState>) -> Response {
     description = "The downloads and media folders, and which of them an environment variable or flag sets.",
     responses((status = 200, body = FoldersDto), (status = 401, body = ApiError), (status = 404, body = ApiError))
 )]
-pub(crate) async fn folders(State(state): State<ApiState>) -> Response {
+pub(crate) async fn get_folders(State(state): State<ApiState>) -> Response {
     let Some(control) = control(&state) else {
         return no_control();
     };

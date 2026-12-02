@@ -1221,7 +1221,7 @@
           "setup"
         ],
         "description": "The downloads and media folders, and which of them an environment variable or flag sets.",
-        "operationId": "folders",
+        "operationId": "get_folders",
         "responses": {
           "200": {
             "content": {
@@ -1382,7 +1382,7 @@
           "setup"
         ],
         "description": "Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first.",
-        "operationId": "status",
+        "operationId": "setup_status",
         "responses": {
           "200": {
             "content": {
@@ -1405,7 +1405,7 @@
           "setup"
         ],
         "description": "Marks the first-run setup as done, so the web UI stops showing it.",
-        "operationId": "complete",
+        "operationId": "complete_setup",
         "responses": {
           "204": {},
           "401": {

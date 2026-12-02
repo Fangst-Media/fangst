@@ -2,7 +2,7 @@
 
 import type { Client, Options as Options2, TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddJobData, AddJobErrors, AddJobResponses, AddServerData, AddServerErrors, AddServerResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CheckFoldersData, CheckFoldersErrors, CheckFoldersResponses, CompleteData, CompleteErrors, CompleteResponses, ConnectionData, ConnectionErrors, ConnectionResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, DeleteServerData, DeleteServerErrors, DeleteServerResponses, EventsData, EventsErrors, FoldersData, FoldersErrors, FoldersResponses, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, ListServersData, ListServersErrors, ListServersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SaveFoldersData, SaveFoldersErrors, SaveFoldersResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, StatusData, StatusResponses, TestServerData, TestServerErrors, TestServerResponses, UpdateServerData, UpdateServerErrors, UpdateServerResponses } from './types.gen';
+import type { AddJobData, AddJobErrors, AddJobResponses, AddServerData, AddServerErrors, AddServerResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CheckFoldersData, CheckFoldersErrors, CheckFoldersResponses, CompleteSetupData, CompleteSetupErrors, CompleteSetupResponses, ConnectionData, ConnectionErrors, ConnectionResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, DeleteServerData, DeleteServerErrors, DeleteServerResponses, EventsData, EventsErrors, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetFoldersData, GetFoldersErrors, GetFoldersResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, ListServersData, ListServersErrors, ListServersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SaveFoldersData, SaveFoldersErrors, SaveFoldersResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, SetupStatusData, SetupStatusResponses, TestServerData, TestServerErrors, TestServerResponses, UpdateServerData, UpdateServerErrors, UpdateServerResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -337,7 +337,7 @@ export const updateServer = <ThrowOnError extends boolean = false>(options: Opti
 /**
  * The downloads and media folders, and which of them an environment variable or flag sets.
  */
-export const folders = <ThrowOnError extends boolean = false>(options?: Options<FoldersData, ThrowOnError>) => (options?.client ?? client).get<FoldersResponses, FoldersErrors, ThrowOnError>({
+export const getFolders = <ThrowOnError extends boolean = false>(options?: Options<GetFoldersData, ThrowOnError>) => (options?.client ?? client).get<GetFoldersResponses, GetFoldersErrors, ThrowOnError>({
     security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
             in: 'cookie',
             name: 'fangst_session',
@@ -384,12 +384,12 @@ export const checkFolders = <ThrowOnError extends boolean = false>(options: Opti
 /**
  * Whether the first-run setup is still to do. Needs no credentials, so the web UI can decide what to show first.
  */
-export const status = <ThrowOnError extends boolean = false>(options?: Options<StatusData, ThrowOnError>) => (options?.client ?? client).get<StatusResponses, unknown, ThrowOnError>({ url: '/api/v1/setup', ...options });
+export const setupStatus = <ThrowOnError extends boolean = false>(options?: Options<SetupStatusData, ThrowOnError>) => (options?.client ?? client).get<SetupStatusResponses, unknown, ThrowOnError>({ url: '/api/v1/setup', ...options });
 
 /**
  * Marks the first-run setup as done, so the web UI stops showing it.
  */
-export const complete = <ThrowOnError extends boolean = false>(options?: Options<CompleteData, ThrowOnError>) => (options?.client ?? client).post<CompleteResponses, CompleteErrors, ThrowOnError>({
+export const completeSetup = <ThrowOnError extends boolean = false>(options?: Options<CompleteSetupData, ThrowOnError>) => (options?.client ?? client).post<CompleteSetupResponses, CompleteSetupErrors, ThrowOnError>({
     security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
             in: 'cookie',
             name: 'fangst_session',

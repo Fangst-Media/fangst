@@ -27,6 +27,7 @@ import Connection from './routes/downloads/connection'
 import JobDetail from './routes/downloads/job-detail'
 import Queue from './routes/downloads/queue'
 import Servers from './routes/downloads/servers'
+import Welcome from './routes/downloads/welcome'
 import Home from './routes/home'
 import Indexers from './routes/indexers'
 import Library from './routes/library'
@@ -380,6 +381,13 @@ const downloadsRoute = createRoute({
   ),
 })
 
+// Outside DownloadsLayout, which sends an unfinished setup here.
+const welcomeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/downloads/welcome',
+  component: Welcome,
+})
+
 const serversRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/downloads/servers',
@@ -457,6 +465,7 @@ const legacyTree = legacyRoute.addChildren([
 const routeTree = rootRoute.addChildren([
   legacyTree,
   downloadsRoute,
+  welcomeRoute,
   serversRoute,
   categoriesRoute,
   connectionRoute,
