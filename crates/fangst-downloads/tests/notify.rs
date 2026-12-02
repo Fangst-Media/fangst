@@ -261,7 +261,15 @@ async fn low_disk_space_is_announced_once_per_crossing() {
         let service = service.clone();
         async move { service.run().await }
     });
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sent.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the low disk space was announced");
+    // Ten more checks that still find the disk low must not announce it again.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     worker.abort();
 
     let sent = sent.lock().unwrap().clone();
