@@ -645,6 +645,15 @@ fn setup_pinned_by_the_environment_cannot_be_finished_in_the_ui() {
 }
 
 #[test]
+fn a_downloads_folder_set_outside_the_ui_is_checked_at_start_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = serve_once(dir.path(), &[("FANGST_FOLDERS__DOWNLOADS", "..")]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("data folder"), "{stderr}");
+}
+
+#[test]
 fn the_data_folder_or_a_folder_holding_it_cannot_be_the_downloads_folder() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = start(dir.path());
@@ -685,8 +694,8 @@ fn a_hand_edit_made_while_running_survives_a_save_from_the_ui() {
 #[test]
 fn get_refuses_a_user_without_a_password_variable() {
     let dir = tempfile::tempdir().unwrap();
-    let nzb = dir.path().join("x.nzb");
-    std::fs::write(&nzb, "<nzb/>").unwrap();
+    // A real NZB, so get reaches the server settings instead of stopping on the file.
+    let nzb = manifest_dir().join("../../fixtures/nzb/password-two-files.nzb");
     let output = Command::new(env!("CARGO_BIN_EXE_fangst-dl"))
         .args(["get", nzb.to_str().unwrap(), "--out"])
         .arg(dir.path().join("out"))
@@ -695,10 +704,7 @@ fn get_refuses_a_user_without_a_password_variable() {
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("--password-env") || stderr.contains("NZB"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("--user needs --password-env"), "{stderr}");
 }
 
 #[test]

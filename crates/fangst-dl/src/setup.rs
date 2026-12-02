@@ -37,7 +37,7 @@ impl Setup {
 
 /// Absolute, with `.` and `..` resolved as text: `std::path::absolute` keeps `..`, which would let
 /// `data/..` slip past the checks on where the downloads folder may be.
-fn absolute(path: &Path) -> PathBuf {
+pub(crate) fn absolute(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -130,7 +130,7 @@ fn media(request: &FoldersInput) -> Option<&str> {
 
 /// Why `path` can't be the downloads folder: job folders would land in a filesystem root, or the
 /// daemon's own files would sit among the downloads.
-fn unsafe_downloads(path: &Path, data_dir: &Path) -> Option<String> {
+pub(crate) fn unsafe_downloads(path: &Path, data_dir: &Path) -> Option<String> {
     if path.parent().is_none() {
         return Some("a filesystem root can't be the downloads folder".to_owned());
     }

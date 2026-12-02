@@ -304,7 +304,13 @@ fn load_settings(
 )> {
     std::fs::create_dir_all(&args.data_dir)
         .with_context(|| format!("creating {}", args.data_dir.display()))?;
-    config::load(&args.data_dir, config::flag_layer(args), true)
+    let loaded = config::load(&args.data_dir, config::flag_layer(args), true)?;
+    // The same rule the web UI applies, for a folder set by hand, a variable or a flag.
+    let downloads = setup::absolute(&loaded.1.settings.folders.downloads_path(&args.data_dir));
+    if let Some(why) = setup::unsafe_downloads(&downloads, &args.data_dir) {
+        bail!("folders.downloads ({}): {why}", downloads.display());
+    }
+    Ok(loaded)
 }
 
 /// Serves the API and runs the queue until Ctrl-C.

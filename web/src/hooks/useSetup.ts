@@ -11,6 +11,9 @@ export const setupKeys = {
 export function useSetupStatus() {
   return useQuery({
     queryKey: setupKeys.status,
+    // The layout waits on this before showing anything, so a daemon that is down must not keep
+    // the page blank through several retries.
+    retry: false,
     queryFn: async () => unwrap(await setupStatus(), 'Setup'),
   })
 }
