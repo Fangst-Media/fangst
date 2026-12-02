@@ -1,13 +1,24 @@
 //! Usenet servers kept in the database, with passwords sealed under the master key.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use fangst_bench::{Config, Library, MockServer};
 use fangst_core::secret::MasterKey;
-use fangst_downloads::{Error, Password, ServerSettings, Servers, Store, StoredServer};
+use fangst_downloads::{
+    ConnectionTimeouts, Error, Password, Runner, ServerList, ServerSettings, Servers, Service,
+    Status, Store, StoredServer,
+};
+use fangst_nntp::{Pool, ServerConfig};
 
 const NONE: [StoredServer; 0] = [];
 
 type Change = fn(&mut ServerSettings);
+
+const TIMEOUTS: ConnectionTimeouts = ConnectionTimeouts {
+    connect: Duration::from_secs(3),
+    command: Duration::from_secs(9),
+};
 
 struct Setup {
     _dir: tempfile::TempDir,
@@ -173,4 +184,101 @@ async fn server_settings_are_checked_before_they_are_stored() {
         listed[0].settings.name, "main.example.com",
         "named after its host"
     );
+}
+
+#[tokio::test]
+async fn enabled_servers_become_pools_in_order_with_their_passwords() {
+    let s = setup().await;
+    let mut block = settings("block", 1);
+    block.backfill = true;
+    block.tls = false;
+    block.port = 119;
+    s.servers.add(&block, None).await.unwrap();
+    s.servers
+        .add(&settings("main", 0), Some("main-pass"))
+        .await
+        .unwrap();
+    let mut off = settings("off", 2);
+    off.enabled = false;
+    s.servers.add(&off, Some("off-pass")).await.unwrap();
+
+    let pools = s.servers.pools(TIMEOUTS).await.unwrap();
+    let names: Vec<&str> = pools.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["main", "block"], "disabled servers are left out");
+    assert_eq!(
+        pools.iter().map(|p| p.backfill).collect::<Vec<_>>(),
+        [false, true]
+    );
+
+    let main = pools[0].pool.config();
+    assert_eq!(main.host, "main.example.com");
+    assert_eq!(main.port, 563);
+    assert!(main.tls.is_some());
+    assert_eq!(
+        main.credentials,
+        Some(("me".to_owned(), "main-pass".to_owned()))
+    );
+    assert_eq!(main.max_connections, 20);
+    assert_eq!(main.connect_timeout, TIMEOUTS.connect);
+    assert_eq!(main.command_timeout, TIMEOUTS.command);
+
+    let block = pools[1].pool.config();
+    assert!(block.tls.is_none());
+    assert_eq!(
+        block.credentials,
+        Some(("me".to_owned(), String::new())),
+        "a username without a password logs in with an empty one"
+    );
+}
+
+#[tokio::test]
+async fn usenet_jobs_wait_for_a_server_and_start_once_one_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
+    let mut library = Library::new();
+    library.add_file("payload.bin", &[7; 4000], 1000, "alt.binaries.test");
+    let nzb = library.nzb();
+    let mock = MockServer::start(library, Config::default()).await.unwrap();
+    let service = Service::new(Runner {
+        store: store.clone(),
+        servers: ServerList::default(),
+        root: dir.path().join("downloads"),
+        options: fangst_usenet::Options {
+            connections: 2,
+            pipeline_depth: 2,
+            retries: 1,
+        },
+        post_processors: Vec::new(),
+    });
+    let worker = tokio::spawn({
+        let service = service.clone();
+        async move { service.run().await }
+    });
+    let id = service
+        .add_nzb("waits", None, 0, nzb.as_bytes())
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(store.get(id).await.unwrap().status, Status::Queued);
+
+    service.set_servers(vec![fangst_usenet::Server::primary(Arc::new(Pool::new(
+        ServerConfig {
+            host: "127.0.0.1".to_owned(),
+            port: mock.addr.port(),
+            tls: None,
+            credentials: None,
+            max_connections: 2,
+            connect_timeout: TIMEOUTS.connect,
+            command_timeout: TIMEOUTS.command,
+        },
+    )))]);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while store.get(id).await.unwrap().status != Status::Completed {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the job ran once a server was set");
+    worker.abort();
 }

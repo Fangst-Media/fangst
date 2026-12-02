@@ -33,7 +33,10 @@ pub use notify::{Notifications, free_space};
 use progress::Meter;
 pub use progress::Progress;
 pub use seeding::CategorySeeding;
-pub use servers::{MAX_SERVER_CONNECTIONS, Password, ServerSettings, Servers, StoredServer};
+pub use servers::{
+    ConnectionTimeouts, MAX_SERVER_CONNECTIONS, Password, ServerList, ServerSettings, Servers,
+    StoredServer,
+};
 pub use service::{Change, Service};
 pub use torrent::{TorrentFile, TorrentRunner, TorrentSource, TorrentStatus};
 
@@ -647,7 +650,7 @@ async fn backup(pool: &SqlitePool, path: &Path, pending: i64) -> Result<(), Erro
 pub struct Runner {
     pub store: Store,
     /// Usenet servers in priority order; backfill servers only get what every primary lacks.
-    pub servers: Vec<fangst_usenet::Server>,
+    pub servers: ServerList,
     /// Folder each job gets a subfolder in.
     pub root: PathBuf,
     pub options: fangst_usenet::Options,
@@ -774,7 +777,7 @@ impl Runner {
             nzb,
             selected,
             out,
-            self.servers.clone(),
+            self.servers.current().to_vec(),
             self.options,
             progress,
             resume,

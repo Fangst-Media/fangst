@@ -81,8 +81,8 @@ async fn run(library: Library, name: &str, nzb: String) -> (Outcome, tempfile::T
     let server = MockServer::start(library, Config::default()).await.unwrap();
     let runner = Runner {
         store: store.clone(),
-        servers: vec![fangst_usenet::Server::primary(Arc::new(Pool::new(
-            ServerConfig {
+        servers: fangst_downloads::ServerList::new(vec![fangst_usenet::Server::primary(Arc::new(
+            Pool::new(ServerConfig {
                 host: "127.0.0.1".to_owned(),
                 port: server.addr.port(),
                 tls: None,
@@ -90,8 +90,8 @@ async fn run(library: Library, name: &str, nzb: String) -> (Outcome, tempfile::T
                 max_connections: 2,
                 connect_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
-            },
-        )))],
+            }),
+        ))]),
         root: dir.path().join("downloads"),
         options: fangst_usenet::Options {
             connections: 2,

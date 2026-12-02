@@ -37,7 +37,7 @@ async fn harness() -> Harness {
     auth.bootstrap(KEY).await.unwrap();
     let runner = Runner {
         store,
-        servers: vec![fangst_usenet::Server::primary(Arc::new(
+        servers: fangst_downloads::ServerList::new(vec![fangst_usenet::Server::primary(Arc::new(
             fangst_nntp::Pool::new(fangst_nntp::ServerConfig {
                 host: "127.0.0.1".to_owned(),
                 port: server.addr.port(),
@@ -47,7 +47,7 @@ async fn harness() -> Harness {
                 connect_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
             }),
-        ))],
+        ))]),
         root: dir.path().join("downloads"),
         options: fangst_usenet::Options {
             connections: 2,

@@ -80,7 +80,7 @@ async fn harness(adapters: &[Arc<dyn ApiAdapter>], fetch: FetchLimits) -> Harnes
     auth.bootstrap(KEY).await.unwrap();
     let runner = Runner {
         store,
-        servers: vec![fangst_usenet::Server::primary(Arc::new(
+        servers: fangst_downloads::ServerList::new(vec![fangst_usenet::Server::primary(Arc::new(
             fangst_nntp::Pool::new(fangst_nntp::ServerConfig {
                 host: "localhost".to_owned(),
                 port: 0,
@@ -90,7 +90,7 @@ async fn harness(adapters: &[Arc<dyn ApiAdapter>], fetch: FetchLimits) -> Harnes
                 connect_timeout: Duration::from_secs(1),
                 command_timeout: Duration::from_secs(1),
             }),
-        ))],
+        ))]),
         root: dir.path().join("downloads"),
         post_processors: Vec::new(),
         options: fangst_usenet::Options {

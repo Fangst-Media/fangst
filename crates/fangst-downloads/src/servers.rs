@@ -1,6 +1,7 @@
 //! Usenet servers kept in the database, so they can be managed without restarting the daemon.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use fangst_core::secret::MasterKey;
 
@@ -12,6 +13,37 @@ pub const MAX_SERVER_CONNECTIONS: u32 = 100;
 const MAX_HOST_CHARS: usize = 253;
 const MAX_NAME_CHARS: usize = 255;
 const MAX_USERNAME_CHARS: usize = 255;
+
+/// Applied to every stored server's connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionTimeouts {
+    /// DNS, TCP and TLS when opening a connection.
+    pub connect: Duration,
+    /// Any single reply; large articles on slow links need a generous value.
+    pub command: Duration,
+}
+
+/// The usenet servers jobs download from, in priority order. Replaced whole when the stored
+/// servers change; a job takes the list once when it starts, so a running job keeps its servers.
+/// A writer only ever swaps one `Arc`, so a poisoned lock still holds a whole list and is used.
+#[derive(Clone, Default)]
+pub struct ServerList(Arc<RwLock<Arc<Vec<fangst_usenet::Server>>>>);
+
+impl ServerList {
+    #[must_use]
+    pub fn new(servers: Vec<fangst_usenet::Server>) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(servers))))
+    }
+
+    #[must_use]
+    pub fn current(&self) -> Arc<Vec<fangst_usenet::Server>> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(crate) fn replace(&self, servers: Vec<fangst_usenet::Server>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(servers);
+    }
+}
 
 /// What a caller sets on a server. The password is passed beside it, since it is never read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +280,56 @@ impl Servers {
             return Err(Error::NotFound(id));
         }
         self.secrets.delete(&secret_name(id)).await
+    }
+
+    /// Connection pools for the enabled servers, in the order they are tried.
+    ///
+    /// # Errors
+    /// When the database read fails, a password can't be opened, or the system's TLS roots can't
+    /// be loaded.
+    pub async fn pools(
+        &self,
+        timeouts: ConnectionTimeouts,
+    ) -> Result<Vec<fangst_usenet::Server>, Error> {
+        let mut tls = None;
+        let mut pools = Vec::new();
+        for server in self.list().await? {
+            let settings = server.settings;
+            if !settings.enabled {
+                continue;
+            }
+            let tls = if settings.tls {
+                if tls.is_none() {
+                    tls = Some(fangst_nntp::native_tls_config().map_err(|e| {
+                        Error::Download(format!("loading the system's TLS roots: {e}"))
+                    })?);
+                }
+                tls.clone()
+            } else {
+                None
+            };
+            let credentials = match settings.username {
+                Some(user) => Some((user, self.password(server.id).await?.unwrap_or_default())),
+                None => None,
+            };
+            let max_connections = usize::try_from(settings.connections).map_err(|_| {
+                Error::Corrupt(format!("server {} has a bad connection count", server.id))
+            })?;
+            pools.push(fangst_usenet::Server {
+                name: settings.name,
+                pool: Arc::new(fangst_nntp::Pool::new(fangst_nntp::ServerConfig {
+                    host: settings.host,
+                    port: settings.port,
+                    tls,
+                    credentials,
+                    max_connections,
+                    connect_timeout: timeouts.connect,
+                    command_timeout: timeouts.command,
+                })),
+                backfill: settings.backfill,
+            });
+        }
+        Ok(pools)
     }
 
     /// The stored password in plain text, for opening connections. Never sent to API clients.

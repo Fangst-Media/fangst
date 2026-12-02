@@ -112,6 +112,13 @@ impl Service {
         self
     }
 
+    /// Downloads later usenet jobs from `servers`; a job already running keeps its servers. With
+    /// none, usenet jobs wait in the queue.
+    pub fn set_servers(&self, servers: Vec<fangst_usenet::Server>) {
+        self.runner.servers.replace(servers);
+        self.wake.notify_one();
+    }
+
     /// Leaves usenet jobs waiting in the queue, for when no usenet server is configured.
     #[must_use]
     pub fn without_usenet(mut self) -> Self {
@@ -428,6 +435,10 @@ impl Service {
             return std::future::pending().await;
         }
         loop {
+            if self.runner.servers.current().is_empty() {
+                let _ = tokio::time::timeout(IDLE_POLL, self.wake.notified()).await;
+                continue;
+            }
             let Some(job) = self.runner.store.next_queued_of(Kind::Usenet).await? else {
                 let _ = tokio::time::timeout(IDLE_POLL, self.wake.notified()).await;
                 continue;

@@ -22,8 +22,8 @@ fn library(len: usize, segment: usize) -> (Library, Vec<u8>, Vec<String>) {
 fn runner(store: Store, server: &MockServer, root: &std::path::Path) -> Runner {
     Runner {
         store,
-        servers: vec![fangst_usenet::Server::primary(Arc::new(Pool::new(
-            ServerConfig {
+        servers: fangst_downloads::ServerList::new(vec![fangst_usenet::Server::primary(Arc::new(
+            Pool::new(ServerConfig {
                 host: "127.0.0.1".to_owned(),
                 port: server.addr.port(),
                 tls: None,
@@ -31,8 +31,8 @@ fn runner(store: Store, server: &MockServer, root: &std::path::Path) -> Runner {
                 max_connections: 2,
                 connect_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
-            },
-        )))],
+            }),
+        ))]),
         root: root.to_owned(),
         options: fangst_usenet::Options {
             connections: 2,
