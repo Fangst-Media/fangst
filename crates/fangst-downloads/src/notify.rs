@@ -113,7 +113,8 @@ pub(crate) async fn watch_disk(notifications: Arc<Notifications>, store: Store, 
 
 /// Free bytes on the disk holding `path`. The downloads folder only exists after the first job, so
 /// the nearest folder that exists stands in for it.
-fn free_space(path: &Path) -> Option<u64> {
+#[must_use]
+pub fn free_space(path: &Path) -> Option<u64> {
     let existing = path.ancestors().find(|p| p.is_dir())?;
     fs4::available_space(existing).ok()
 }

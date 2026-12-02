@@ -76,6 +76,22 @@ The TCP port other peers connect to. `fangst-dl serve --torrent-port` overrides 
 - Range: 0 to 65535
 - Change it when the port is taken by another program, or to match a port forwarded on your router.
 
+### `seed_ratio`
+
+A finished torrent keeps uploading to peers until it has uploaded this many times its size, or until `seed_time_secs` has passed, whichever comes first. Uploads while downloading count too. Reaching a limit removes the torrent from the engine; the files stay where they are. Leave the key out for no ratio limit. A category can set its own limits through `PUT /api/v1/categories/{name}/seeding`, and those win over this value.
+
+- Default: `1.0`
+- Range: 0 (stop as soon as the download finishes) or more
+- Raise it for private trackers that ask you to give back more than you took; set it to 0 when you never want to seed.
+
+### `seed_time_secs`
+
+The most seconds a finished torrent seeds, counted over every run of the daemon, so a restart continues the count. Leave the key out for no time limit; with both keys left out a torrent seeds until its job is deleted.
+
+- Default: `604800` (7 days)
+- Range: 0 or more
+- Raise it for trackers with a minimum seeding time; lower it when upload bandwidth is scarce.
+
 ## `[extract]`
 
 ### `delete_archives`
@@ -176,3 +192,21 @@ The longest any attempt is held. An attempt that would have to wait longer, beca
 - Default: `30`
 - Range: 1 or more
 - Lower it if sign-in feels slow during an attack and you trust the per-address limit; raise it for a daemon on the open internet.
+
+## `[report]`
+
+### `recent_jobs`
+
+How many jobs, newest first, `fangst-dl report` writes to the zip with their timelines. Older jobs are left out.
+
+- Default: `50`
+- Range: 0 or more
+- Raise it when the problem you are reporting started further back than the last 50 jobs.
+
+### `max_log_bytes`
+
+How much of each log file passed to `fangst-dl report --log` goes in the zip, counted from the end of the file, so the newest lines are kept.
+
+- Default: `10485760` (10 MiB)
+- Range: 0 or more
+- Raise it when the lines that show the problem are further back in a busy log.

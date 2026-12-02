@@ -21,15 +21,17 @@ mod categories;
 mod notify;
 mod pipeline;
 mod progress;
+mod seeding;
 mod service;
 mod torrent;
 pub use auth::{
     Auth, ENVIRONMENT_KEY, FIRST_USER, MAX_USERNAME_BYTES, MIN_API_KEY_CHARS, MIN_PASSWORD_CHARS,
     Secrets, User,
 };
-pub use notify::Notifications;
+pub use notify::{Notifications, free_space};
 use progress::Meter;
 pub use progress::Progress;
+pub use seeding::CategorySeeding;
 pub use service::{Change, Service};
 pub use torrent::{TorrentFile, TorrentRunner, TorrentSource, TorrentStatus};
 
@@ -159,6 +161,8 @@ pub enum Error {
     /// The torrent is already job `0`.
     DuplicateTorrent(i64),
     NotFound(i64),
+    /// No category of this name was created, and no job carries it.
+    CategoryNotFound(String),
     Corrupt(String),
     Download(String),
     InvalidState {
@@ -182,6 +186,7 @@ impl fmt::Display for Error {
             Self::InvalidTorrent(e) => write!(f, "{e}"),
             Self::DuplicateTorrent(id) => write!(f, "this torrent is already job {id}"),
             Self::NotFound(id) => write!(f, "job {id} does not exist"),
+            Self::CategoryNotFound(name) => write!(f, "category {name} does not exist"),
             Self::Corrupt(e) => write!(f, "downloads.db holds unexpected data: {e}"),
             Self::Download(e) => write!(f, "download failed: {e}"),
             Self::InvalidState { id, status, action } => {
@@ -219,6 +224,22 @@ fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Which migrations a database has, from [`Store::schema_version`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaVersion {
+    /// Newest migration applied to the file; `None` when it has none.
+    pub applied: Option<i64>,
+    /// Newest migration this build ships.
+    pub known: i64,
+}
+
+impl SchemaVersion {
+    #[must_use]
+    pub fn matches(self) -> bool {
+        self.applied == Some(self.known)
+    }
 }
 
 #[derive(Clone)]
@@ -270,6 +291,50 @@ impl Store {
             pool,
             meters: progress::Meters::default(),
         })
+    }
+
+    /// Opens an existing database for reading only: no migrations, no backup, nothing written, so
+    /// it is safe next to a running daemon of another version. Check [`Store::schema_version`]
+    /// before trusting the reads.
+    ///
+    /// # Errors
+    /// When the file doesn't exist or can't be opened.
+    pub async fn open_read_only(path: &Path) -> Result<Self, Error> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .create_if_missing(false);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        Ok(Self {
+            pool,
+            meters: progress::Meters::default(),
+        })
+    }
+
+    /// The newest migration the file has against the newest this build knows.
+    ///
+    /// # Errors
+    /// When the database read fails.
+    pub async fn schema_version(&self) -> Result<SchemaVersion, Error> {
+        // A file no daemon has migrated yet has no migrations table at all.
+        let applied = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(None);
+        let known = sqlx::migrate!("./migrations")
+            .iter()
+            .map(|m| m.version)
+            .max()
+            .unwrap_or_default();
+        Ok(SchemaVersion { applied, known })
+    }
+
+    /// Waits for every connection to close, so the file is settled when this returns.
+    pub async fn close(&self) {
+        self.pool.close().await;
     }
 
     /// Queues an NZB after checking that it parses.

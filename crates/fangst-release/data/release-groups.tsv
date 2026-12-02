@@ -1,5 +1,5 @@
 # Release group tiers from the Dictionarry database (https://github.com/Dictionarry-Hub/database),
-# exported from packages/parser by fixtures/release-names/export.ts.
+# first exported from the old TypeScript parser; edit this file directly.
 # key	group	tier	resolution	source
 3l	3L	1	any	dvd
 4kdvs	4KDVS	3	2160p	bluray

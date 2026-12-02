@@ -303,6 +303,94 @@ async fn categories_can_be_created_listed_and_set_on_a_job() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn seeding_limits_are_read_and_set_per_category() {
+    let h = harness().await;
+    for method in ["GET", "DELETE"] {
+        let (status, body) = call(&h, method, "/api/v1/categories/tv/seeding", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {body}");
+    }
+    let (status, _) = call(&h, "PUT", "/api/v1/categories/tv", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = call(&h, "GET", "/api/v1/categories/%20tv%20/seeding", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let defaults: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        defaults,
+        serde_json::json!({
+            "category": "tv",
+            "custom": false,
+            "limits": { "ratio": 1.0, "seed_time_secs": 604_800 },
+        }),
+        "the defaults file's limits"
+    );
+
+    let (status, body) = call(
+        &h,
+        "PUT",
+        "/api/v1/categories/tv/seeding",
+        Some(r#"{"ratio":2.5,"seed_time_secs":null}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let custom: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        custom,
+        serde_json::json!({
+            "category": "tv",
+            "custom": true,
+            "limits": { "ratio": 2.5, "seed_time_secs": null },
+        })
+    );
+    let (_, body) = call(&h, "GET", "/api/v1/categories/tv/seeding", None).await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        custom
+    );
+    let (_, body) = call(&h, "GET", "/api/v1/categories", None).await;
+    assert_eq!(body, r#"["tv"]"#, "setting limits creates the category");
+
+    let (status, body) = call(
+        &h,
+        "PUT",
+        "/api/v1/categories/tv/seeding",
+        Some(r#"{"ratio":-1,"seed_time_secs":null}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = call(
+        &h,
+        "PUT",
+        "/api/v1/categories/tv/seeding",
+        Some(r#"{"ratio":2}"#),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "both keys are required; null is no limit"
+    );
+    let (status, _) = call(
+        &h,
+        "PUT",
+        "/api/v1/categories/tv/seeding",
+        Some(r#"{"ratio":1,"seed_time_secs":null,"ratio_limit":1}"#),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown fields are refused"
+    );
+
+    let (status, body) = call(&h, "DELETE", "/api/v1/categories/tv/seeding", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        defaults
+    );
+}
+
 /// Serves `routes` on a free local port until the test ends.
 async fn web(routes: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

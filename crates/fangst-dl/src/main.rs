@@ -9,6 +9,8 @@ use clap::{Parser, Subcommand};
 use fangst_nntp::{Pool, ServerConfig};
 use fangst_usenet::{Options, Progress};
 
+mod report;
+
 #[derive(Parser)]
 #[command(name = "fangst-dl", version, about = "The Fangst download daemon")]
 struct Cli {
@@ -27,6 +29,10 @@ enum Command {
     /// Set a user's password from this machine, for a lost password or the first one. The user is
     /// signed out everywhere. Safe to run while the daemon is running.
     ResetPassword(ResetPasswordArgs),
+    /// Write a zip for a bug report: machine info, the given flags with credentials removed,
+    /// recent job timelines and log files. Pass the flags the daemon runs with. Works with the
+    /// daemon stopped.
+    Report(Box<report::ReportArgs>),
 }
 
 #[derive(clap::Args)]
@@ -249,6 +255,7 @@ fn main() -> ExitCode {
         Command::Get(args) => runtime.block_on(get(args)),
         Command::Openapi(args) => openapi(&args),
         Command::ResetPassword(args) => runtime.block_on(reset_password(args)),
+        Command::Report(args) => runtime.block_on(report::run(*args)),
     };
     match result {
         Ok(code) => code,
@@ -306,7 +313,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
             disk_check_interval: defaults.disk.check_interval(),
         })
         .with_progress(defaults.progress.clone())
-        .with_torrent_limit(args.torrent.max_active(&defaults.torrent));
+        .with_torrent_limit(args.torrent.max_active(&defaults.torrent))
+        .with_seeding(fangst_torrent::SeedLimits {
+            ratio: defaults.torrent.seed_ratio,
+            time: defaults.torrent.seed_time(),
+        });
     if !has_server {
         service = service.without_usenet();
     }

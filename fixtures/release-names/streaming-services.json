@@ -10,5 +10,13 @@
   {
     "name": "Movie.2024.Hulu.WEB-DL",
     "expected": "HULU"
+  },
+  {
+    "name": "Movie.2022.Apple TV+.WEB-DL",
+    "expected": "ATVP"
+  },
+  {
+    "name": "Movie.2022.Disney+.WEB-DL",
+    "expected": "DSNP"
   }
 ]

@@ -25,13 +25,14 @@
       "source": "webdl",
       "isRemux": false,
       "videoCodec": "x264",
+      "audioCodec": "dd",
       "season": 1,
       "episode": 1,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 49
     }
   },
   {
@@ -113,12 +114,13 @@
       "source": "webdl",
       "isRemux": false,
       "streamingService": "NF",
+      "audioCodec": "ddp",
       "year": 2024,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 50
     }
   },
   {
@@ -130,13 +132,14 @@
       "source": "webdl",
       "isRemux": false,
       "streamingService": "AMAZ",
+      "audioCodec": "ddp",
       "hdr": "dv",
       "year": 2024,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 60
+      "qualityScore": 65
     }
   },
   {
@@ -148,13 +151,14 @@
       "source": "webdl",
       "isRemux": false,
       "streamingService": "DSNP",
+      "audioCodec": "ddp",
       "season": 1,
       "episode": 1,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 50
     }
   },
   {
@@ -220,12 +224,13 @@
       "source": "webdl",
       "isRemux": false,
       "streamingService": "NF",
+      "audioCodec": "ddp",
       "year": 2024,
       "releaseGroup": "FLUX",
       "releaseGroupTier": 1,
       "proper": false,
       "repack": false,
-      "qualityScore": 65
+      "qualityScore": 70
     }
   },
   {
@@ -287,12 +292,13 @@
       "resolution": "2160p",
       "source": "webdl",
       "isRemux": false,
+      "audioCodec": "ddp",
       "year": 2024,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 55
+      "qualityScore": 60
     }
   },
   {
@@ -303,12 +309,13 @@
       "resolution": "1080p",
       "source": "webdl",
       "isRemux": false,
+      "audioCodec": "ddp",
       "year": 2024,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 50
     }
   },
   {
@@ -360,7 +367,7 @@
     "origin": "extra",
     "name": "S01E01",
     "expected": {
-      "title": "S01E01",
+      "title": "",
       "isRemux": false,
       "season": 1,
       "episode": 1,
@@ -373,7 +380,7 @@
     "origin": "extra",
     "name": "Show.Name.S02.1080p.BluRay.x264-GROUP",
     "expected": {
-      "title": "Show Name S02 1080p BluRay x264-GROUP",
+      "title": "Show Name",
       "resolution": "1080p",
       "source": "bluray",
       "isRemux": false,
@@ -664,12 +671,13 @@
       "isRemux": false,
       "streamingService": "MOVI",
       "videoCodec": "x264",
+      "audioCodec": "ddp",
       "year": 2021,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 50
     }
   },
   {
@@ -700,13 +708,14 @@
       "isRemux": false,
       "streamingService": "HBOM",
       "videoCodec": "x264",
+      "audioCodec": "dd",
       "season": 1,
       "episode": 5,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 49
     }
   },
   {
@@ -738,13 +747,14 @@
       "isRemux": false,
       "streamingService": "MAX",
       "videoCodec": "x264",
+      "audioCodec": "ddp",
       "season": 1,
       "episode": 5,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 50
     }
   },
   {
@@ -791,12 +801,13 @@
       "isRemux": false,
       "streamingService": "IT",
       "videoCodec": "x264",
+      "audioCodec": "aac",
       "year": 2022,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 45
+      "qualityScore": 48
     }
   },
   {
@@ -1114,6 +1125,7 @@
       "resolution": "1080p",
       "source": "webdl",
       "isRemux": false,
+      "streamingService": "ATVP",
       "videoCodec": "x264",
       "year": 2022,
       "releaseGroup": "GROUP",
@@ -1132,13 +1144,14 @@
       "source": "webdl",
       "isRemux": false,
       "videoCodec": "x265",
-      "hdr": "hdr10",
+      "audioCodec": "ddp",
+      "hdr": "hdr10+",
       "year": 2023,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 58
+      "qualityScore": 64
     }
   },
   {
@@ -1204,12 +1217,13 @@
       "source": "webdl",
       "isRemux": false,
       "videoCodec": "x265",
+      "hdr": "dv",
       "year": 2023,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 55
+      "qualityScore": 60
     }
   },
   {
@@ -1261,21 +1275,21 @@
       "episode": 1,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
-      "proper": true,
+      "proper": false,
       "repack": false,
-      "qualityScore": 12
+      "qualityScore": 10
     }
   },
   {
     "origin": "extra",
     "name": "2001.A.Space.Odyssey.1968.1080p.BluRay.x264-GROUP",
     "expected": {
-      "title": "2001 A Space Odyssey 1968 1080p BluRay x264-GROUP",
+      "title": "2001 A Space Odyssey",
       "resolution": "1080p",
       "source": "bluray",
       "isRemux": false,
       "videoCodec": "x264",
-      "year": 2001,
+      "year": 1968,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
@@ -1287,12 +1301,12 @@
     "origin": "extra",
     "name": "Blade.Runner.2049.2017.2160p.BluRay.x265-GROUP",
     "expected": {
-      "title": "Blade Runner",
+      "title": "Blade Runner 2049",
       "resolution": "2160p",
       "source": "bluray",
       "isRemux": false,
       "videoCodec": "x265",
-      "year": 2049,
+      "year": 2017,
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
@@ -1338,6 +1352,7 @@
     "expected": {
       "title": "Movie",
       "resolution": "1080p",
+      "source": "webdl",
       "isRemux": false,
       "videoCodec": "x264",
       "year": 2023,
@@ -1345,7 +1360,7 @@
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 30
+      "qualityScore": 45
     }
   },
   {
@@ -1392,13 +1407,14 @@
       "isRemux": false,
       "streamingService": "NF",
       "videoCodec": "x264",
+      "audioCodec": "ddp",
       "season": 1,
       "episode": 1,
       "releaseGroup": "NTb",
       "releaseGroupTier": 3,
       "proper": false,
       "repack": false,
-      "qualityScore": 50
+      "qualityScore": 55
     }
   },
   {
@@ -1523,16 +1539,276 @@
     "origin": "extra",
     "name": "Show.S100E01.720p.HDTV.x264-GROUP",
     "expected": {
-      "title": "Show S100E01 720p HDTV x264-GROUP",
+      "title": "Show",
       "resolution": "720p",
       "source": "hdtv",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "season": 100,
+      "episode": 1,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 20
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2003.DVD.x264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "source": "dvd",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2003,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 2
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Charlottes.Web.2006.1080p.WEB.H264-GROUP",
+    "expected": {
+      "title": "Charlottes Web",
+      "resolution": "1080p",
+      "source": "webdl",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2006,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 45
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Charlottes.Web.2006.1080p.BluRay.x264-GROUP",
+    "expected": {
+      "title": "Charlottes Web",
+      "resolution": "1080p",
+      "source": "bluray",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2006,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 50
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2022.1080p.Disney+.WEB-DL.x264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webdl",
+      "isRemux": false,
+      "streamingService": "DSNP",
+      "videoCodec": "x264",
+      "year": 2022,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 45
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2023.REAL.REPACK.1080p.WEB-DL.x264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webdl",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2023,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": true,
+      "repack": true,
+      "qualityScore": 48
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie_2023_2160p_WEB-DL_Dolby_Vision_HEVC-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "2160p",
+      "source": "webdl",
+      "isRemux": false,
+      "videoCodec": "x265",
+      "hdr": "dv",
+      "year": 2023,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 60
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "1917.2019.1080p.BluRay.x264-GROUP",
+    "expected": {
+      "title": "1917",
+      "resolution": "1080p",
+      "source": "bluray",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2019,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 50
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Show.2010.S01E01.Flashback.To.1999.720p.HDTV.x264-GROUP",
+    "expected": {
+      "title": "Show",
+      "resolution": "720p",
+      "source": "hdtv",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2010,
+      "season": 1,
+      "episode": 1,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 20
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2023.2160p.UHD.BluRay.REMUX.TrueHD.Atmos.DV.PROPER.REPACK-DON",
+    "expected": {
+      "title": "Movie",
+      "resolution": "2160p",
+      "source": "bluray",
+      "isRemux": true,
+      "audioCodec": "atmos",
+      "hdr": "dv",
+      "year": 2023,
+      "releaseGroup": "DON",
+      "releaseGroupTier": 1,
+      "proper": true,
+      "repack": true,
+      "qualityScore": 100
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.1080p.WEB.H264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webdl",
       "isRemux": false,
       "videoCodec": "x264",
       "releaseGroup": "GROUP",
       "releaseGroupTier": null,
       "proper": false,
       "repack": false,
-      "qualityScore": 20
+      "qualityScore": 45
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Show.S01E05.Caught.in.the.Web.1080p.x264-GROUP",
+    "expected": {
+      "title": "Show",
+      "resolution": "1080p",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "season": 1,
+      "episode": 5,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 30
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2023.1080p.WEB.Rip.x264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webrip",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2023,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 40
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "THE.REAL.WORLD.S01E01.480p.HDTV.x264-GROUP",
+    "expected": {
+      "title": "THE REAL WORLD",
+      "resolution": "480p",
+      "source": "hdtv",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "season": 1,
+      "episode": 1,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 10
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "Movie.2023.real.repack.1080p.WEB-DL.x264-GROUP",
+    "expected": {
+      "title": "Movie",
+      "resolution": "1080p",
+      "source": "webdl",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "year": 2023,
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": true,
+      "repack": true,
+      "qualityScore": 48
+    }
+  },
+  {
+    "origin": "issue-82",
+    "name": "2012.1080p.BluRay.x264-GROUP",
+    "expected": {
+      "title": "2012",
+      "resolution": "1080p",
+      "source": "bluray",
+      "isRemux": false,
+      "videoCodec": "x264",
+      "releaseGroup": "GROUP",
+      "releaseGroupTier": null,
+      "proper": false,
+      "repack": false,
+      "qualityScore": 50
     }
   }
 ]

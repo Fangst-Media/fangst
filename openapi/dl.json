@@ -260,6 +260,170 @@
         }
       }
     },
+    "/api/v1/categories/{name}/seeding": {
+      "get": {
+        "tags": [],
+        "description": "The seeding limits of a category's torrents: its own, or the defaults.",
+        "operationId": "get_category_seeding",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategorySeedingDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such category",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [],
+        "description": "Gives a category its own seeding limits, creating the category if needed. Torrents already seeding follow the new limits within a few seconds.",
+        "operationId": "set_category_seeding",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeedingLimitsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategorySeedingDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [],
+        "description": "Puts a category back on the default seeding limits.",
+        "operationId": "reset_category_seeding",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategorySeedingDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such category",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "tags": [],
@@ -879,6 +1043,28 @@
           }
         }
       },
+      "CategorySeedingDto": {
+        "type": "object",
+        "description": "The seeding limits a category's torrents follow.",
+        "required": [
+          "category",
+          "custom",
+          "limits"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "As stored, without surrounding spaces."
+          },
+          "custom": {
+            "type": "boolean",
+            "description": "`false` when the category follows the daemon's defaults."
+          },
+          "limits": {
+            "$ref": "#/components/schemas/SeedingLimitsDto"
+          }
+        }
+      },
       "ChangeDto": {
         "oneOf": [
           {
@@ -1131,6 +1317,35 @@
           }
         }
       },
+      "SeedingLimitsDto": {
+        "type": "object",
+        "description": "When a finished torrent stops seeding: at whichever limit it reaches first. Both keys are\nrequired; `null` is no limit of that kind, and 0 stops seeding as soon as the download\nfinishes.",
+        "required": [
+          "ratio",
+          "seed_time_secs"
+        ],
+        "properties": {
+          "ratio": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Bytes uploaded divided by the torrent's size, uploads while downloading included.",
+            "minimum": 0
+          },
+          "seed_time_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds spent seeding after the download finished, over every run of the daemon.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "ServerTestRequest": {
         "type": "object",
         "description": "A usenet server to try. Nothing is saved.",
@@ -1229,7 +1444,8 @@
           "have_bytes",
           "uploaded_bytes",
           "download_bps",
-          "upload_bps"
+          "upload_bps",
+          "seeding"
         ],
         "properties": {
           "download_bps": {
@@ -1255,6 +1471,10 @@
             "type": "string",
             "description": "Lowercase hex of the v1 info hash."
           },
+          "seeding": {
+            "type": "boolean",
+            "description": "Whether the finished torrent is still uploading to peers, until its category's seeding\nlimits are reached."
+          },
           "upload_bps": {
             "type": "integer",
             "format": "int64",
@@ -1263,7 +1483,7 @@
           "uploaded_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes sent to peers since the torrent started in this run.",
+            "description": "Bytes sent to peers over every run, while downloading and seeding.",
             "minimum": 0
           }
         }

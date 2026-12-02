@@ -5,7 +5,7 @@ use crate::{Error, Store, now};
 /// Category names end up in folder names and other products' APIs; one line of printable text.
 const MAX_CATEGORY_CHARS: usize = 255;
 
-fn check(name: &str) -> Result<&str, Error> {
+pub(crate) fn check(name: &str) -> Result<&str, Error> {
     let name = name.trim();
     if name.is_empty() {
         return Err(Error::Invalid("a category needs a name".to_owned()));
