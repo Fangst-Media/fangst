@@ -93,6 +93,9 @@ pub struct FileEntry {
     /// Relative to the job folder.
     pub path: PathBuf,
     pub len: u64,
+    /// A BEP 47 padding file: zeros that align the next file to a piece, which hybrid v1 and v2
+    /// torrents use. It counts toward the torrent's size but is never written to disk.
+    pub padding: bool,
 }
 
 /// The checked contents of a `.torrent` file.
@@ -131,6 +134,7 @@ pub fn inspect(torrent: &[u8]) -> Result<Metadata, Error> {
             Ok(FileEntry {
                 path: parts.iter().collect(),
                 len: file.len,
+                padding: file.attrs().padding,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -272,18 +276,18 @@ impl Engine {
     pub async fn start_seed(&self, torrent: &[u8], folder: &Path) -> Result<Download, Error> {
         // Checked before adding, since adding creates every missing file empty.
         let metadata = inspect(torrent)?;
-        let on_disk: u64 = metadata
-            .files
-            .iter()
+        let real = metadata.files.iter().filter(|file| !file.padding);
+        let needed: u64 = real.clone().map(|file| file.len).sum();
+        let on_disk: u64 = real
             .filter(|file| {
                 std::fs::metadata(folder.join(&file.path)).is_ok_and(|m| m.len() == file.len)
             })
             .map(|file| file.len)
             .sum();
-        if on_disk != metadata.total_bytes {
+        if on_disk != needed {
             return Err(Error::Incomplete {
                 have: on_disk,
-                total: metadata.total_bytes,
+                total: needed,
             });
         }
         let download = self.add_paused(torrent, folder).await?;

@@ -12,9 +12,20 @@ use fangst_torrent::{Download, SeedLimits, SeedStop, Seeded};
 use crate::torrent::TorrentRunner;
 use crate::{Error, Job, Kind, Status, Store, now};
 
+/// What restarting a completed torrent's seeding came to.
+pub(crate) enum Reseed {
+    Seeding(Download),
+    /// Seeding is over for good; the timeline says why.
+    Done,
+    /// Not this time, for this reason; the next start tries again.
+    Later(String),
+}
+
 /// A category's seeding limits.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CategorySeeding {
+    /// As stored: trimmed.
+    pub name: String,
     /// Whether the category sets its own limits instead of following the defaults.
     pub custom: bool,
     /// The limits its torrents seed to.
@@ -57,9 +68,11 @@ impl Store {
     /// The limits a category sets for itself; `None` when it follows the defaults.
     ///
     /// # Errors
-    /// [`Error::Invalid`] for a bad name, or a database error.
+    /// [`Error::Invalid`] for a bad name, [`Error::CategoryNotFound`] for an unknown one, or a
+    /// database error.
     pub async fn category_seeding(&self, name: &str) -> Result<Option<SeedLimits>, Error> {
         let name = crate::categories::check(name)?;
+        self.require_category(name).await?;
         let row: Option<(Option<f64>, Option<i64>)> = sqlx::query_as(
             "SELECT seed_ratio, seed_time_secs FROM categories WHERE name = ? AND seeding_custom = 1",
         )
@@ -85,6 +98,7 @@ impl Store {
             None => (0, None, None),
         };
         if custom == 0 {
+            self.require_category(name).await?;
             sqlx::query(
                 "UPDATE categories SET seeding_custom = 0, seed_ratio = NULL, seed_time_secs = NULL
                  WHERE name = ?",
@@ -107,6 +121,22 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// [`Error::CategoryNotFound`] unless the category was created or a job carries it.
+    async fn require_category(&self, name: &str) -> Result<(), Error> {
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM categories WHERE name = ?1)
+                 OR EXISTS (SELECT 1 FROM jobs WHERE category = ?1)",
+        )
+        .bind(name)
+        .fetch_one(&self.pool)
+        .await?;
+        if known {
+            Ok(())
+        } else {
+            Err(Error::CategoryNotFound(name.to_owned()))
+        }
     }
 
     /// The limits for a job's torrent: its category's own, else `defaults`.
@@ -148,13 +178,29 @@ impl Store {
             .ok_or(Error::NotFound(id))
     }
 
+    /// Saves what a running torrent has uploaded over every run. The count only grows, so an
+    /// older reading arriving late never lowers it.
+    pub(crate) async fn record_uploaded(&self, id: i64, uploaded_bytes: u64) -> Result<(), Error> {
+        sqlx::query(
+            "UPDATE torrent_jobs SET uploaded_bytes = MAX(uploaded_bytes, ?) WHERE job_id = ?",
+        )
+        .bind(i64::try_from(uploaded_bytes).unwrap_or(i64::MAX))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     async fn record_seeded(&self, id: i64, seeded: Seeded) -> Result<(), Error> {
-        sqlx::query("UPDATE torrent_jobs SET uploaded_bytes = ?, seeded_secs = ? WHERE job_id = ?")
-            .bind(i64::try_from(seeded.uploaded_bytes).unwrap_or(i64::MAX))
-            .bind(i64::try_from(seeded.time.as_secs()).unwrap_or(i64::MAX))
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE torrent_jobs SET uploaded_bytes = MAX(uploaded_bytes, ?), seeded_secs = ?
+             WHERE job_id = ?",
+        )
+        .bind(i64::try_from(seeded.uploaded_bytes).unwrap_or(i64::MAX))
+        .bind(i64::try_from(seeded.time.as_secs()).unwrap_or(i64::MAX))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -162,7 +208,8 @@ impl Store {
     async fn finish_seeding(&self, id: i64, seeded: Seeded, why: &str) -> Result<(), Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "UPDATE torrent_jobs SET uploaded_bytes = ?, seeded_secs = ?, seeding_done = 1
+            "UPDATE torrent_jobs SET uploaded_bytes = MAX(uploaded_bytes, ?), seeded_secs = ?,
+                 seeding_done = 1
              WHERE job_id = ?",
         )
         .bind(i64::try_from(seeded.uploaded_bytes).unwrap_or(i64::MAX))
@@ -230,27 +277,36 @@ fn describe_stop(stop: SeedStop, limits: SeedLimits, total_bytes: u64, seeded: S
 
 impl TorrentRunner {
     /// Restarts seeding for a completed job after a restart. Files that were moved or changed
-    /// since end seeding for good instead of being downloaded again.
+    /// inside the job folder end seeding for good instead of being downloaded again. A missing
+    /// job folder, as with a volume that is not mounted yet, or an engine error only skips this
+    /// start; the next start tries again.
     ///
     /// # Errors
-    /// When the database fails.
-    pub(crate) async fn reseed(&self, job: &Job) -> Result<Option<Download>, Error> {
+    /// When the database fails, or the job is gone.
+    pub(crate) async fn reseed(&self, job: &Job) -> Result<Reseed, Error> {
         let row = self.store.torrent(job.id).await?;
         let (Some(metainfo), Some(folder)) = (row.metainfo, job.output_path.as_ref()) else {
             let seeded = self.store.seeded(job.id).await?;
             self.store
                 .finish_seeding(job.id, seeded, "seeding stopped: the job has no files")
                 .await?;
-            return Ok(None);
+            return Ok(Reseed::Done);
         };
+        if !tokio::fs::metadata(folder).await.is_ok_and(|m| m.is_dir()) {
+            return Ok(Reseed::Later(format!(
+                "the job folder {} is missing",
+                folder.display()
+            )));
+        }
         match self.engine.start_seed(&metainfo, folder).await {
-            Ok(download) => Ok(Some(download)),
+            Ok(download) => Ok(Reseed::Seeding(download)),
+            Err(e @ fangst_torrent::Error::Engine(_)) => Ok(Reseed::Later(e.to_string())),
             Err(e) => {
                 let seeded = self.store.seeded(job.id).await?;
                 self.store
                     .finish_seeding(job.id, seeded, &format!("seeding stopped: {e}"))
                     .await?;
-                Ok(None)
+                Ok(Reseed::Done)
             }
         }
     }
@@ -265,11 +321,15 @@ impl TorrentRunner {
         &self,
         id: i64,
         download: Download,
+        uploaded_before: u64,
         defaults: SeedLimits,
         save_every: Duration,
     ) -> Result<(), Error> {
-        let _watching = self.live.watch(id, download.watch());
-        let before = self.store.seeded(id).await?;
+        let _watching = self.live.watch(id, download.watch(), uploaded_before);
+        let before = Seeded {
+            uploaded_bytes: uploaded_before,
+            time: self.store.seeded(id).await?.time,
+        };
         let limits = Mutex::new(self.store.job_seed_limits(id, defaults).await?);
         let latest = Mutex::new(before);
         let save = async {
@@ -298,16 +358,21 @@ impl TorrentRunner {
         };
         let total = download.total_bytes();
         download.stop().await;
-        let why = match outcome {
+        match outcome {
             Ok((stop, seeded)) => {
                 let limits = *limits.lock().expect("limits lock");
-                (seeded, describe_stop(stop, limits, total, seeded))
+                let why = describe_stop(stop, limits, total, seeded);
+                self.store.finish_seeding(id, seeded, &why).await
             }
-            Err(e) => (
-                *latest.lock().expect("seeded lock"),
-                format!("seeding stopped: {e}"),
-            ),
-        };
-        self.store.finish_seeding(id, why.0, &why.1).await
+            // An engine problem, such as a full disk, is not the torrent's doing; it seeds again
+            // after the next start.
+            Err(e) => {
+                let seeded = *latest.lock().expect("seeded lock");
+                self.store.record_seeded(id, seeded).await?;
+                Err(Error::Download(format!(
+                    "seeding stopped until the next start: {e}"
+                )))
+            }
+        }
     }
 }

@@ -170,7 +170,9 @@ pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response 
 
 fn queue_error(e: &QueueError) -> Response {
     match e {
-        QueueError::NotFound(_) => error(StatusCode::NOT_FOUND, e.to_string()),
+        QueueError::NotFound(_) | QueueError::CategoryNotFound(_) => {
+            error(StatusCode::NOT_FOUND, e.to_string())
+        }
         QueueError::InvalidNzb(_) | QueueError::InvalidTorrent(_) => {
             error(StatusCode::UNPROCESSABLE_ENTITY, e.to_string())
         }
@@ -660,7 +662,7 @@ pub struct TorrentStatusDto {
     pub files: Vec<TorrentFileDto>,
     /// Bytes on disk that passed the hash check.
     pub have_bytes: u64,
-    /// Bytes sent to peers since the torrent started in this run.
+    /// Bytes sent to peers over every run, while downloading and seeding.
     pub uploaded_bytes: u64,
     /// Bytes per second; 0 while not running.
     pub download_bps: u64,
@@ -770,16 +772,30 @@ async fn create_category(State(state): State<ApiState>, Path(name): Path<String>
     }
 }
 
-/// When a finished torrent stops seeding: at whichever limit it reaches first. A limit left out
-/// or `null` is no limit of that kind; 0 stops seeding as soon as the download finishes.
+/// When a finished torrent stops seeding: at whichever limit it reaches first. Both keys are
+/// required; `null` is no limit of that kind, and 0 stops seeding as soon as the download
+/// finishes.
 #[derive(Serialize, Deserialize, ToSchema, Debug, Clone, Copy, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SeedingLimitsDto {
     /// Bytes uploaded divided by the torrent's size, uploads while downloading included.
-    #[schema(minimum = 0)]
+    #[schema(minimum = 0, required = true)]
+    #[serde(deserialize_with = "nullable")]
     pub ratio: Option<f64>,
     /// Seconds spent seeding after the download finished, over every run of the daemon.
+    #[schema(required = true)]
+    #[serde(deserialize_with = "nullable")]
     pub seed_time_secs: Option<u64>,
+}
+
+/// Makes an `Option` field required: serde otherwise reads a missing key as `None`, and here a
+/// forgotten key would silently mean "no limit".
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 impl From<SeedingLimitsDto> for fangst_torrent::SeedLimits {
@@ -794,15 +810,16 @@ impl From<SeedingLimitsDto> for fangst_torrent::SeedLimits {
 /// The seeding limits a category's torrents follow.
 #[derive(Serialize, Deserialize, ToSchema, Debug, Clone, PartialEq)]
 pub struct CategorySeedingDto {
+    /// As stored, without surrounding spaces.
     pub category: String,
     /// `false` when the category follows the daemon's defaults.
     pub custom: bool,
     pub limits: SeedingLimitsDto,
 }
 
-fn category_seeding(category: String, seeding: fangst_downloads::CategorySeeding) -> Response {
+fn category_seeding(seeding: fangst_downloads::CategorySeeding) -> Response {
     Json(CategorySeedingDto {
-        category,
+        category: seeding.name,
         custom: seeding.custom,
         limits: SeedingLimitsDto {
             ratio: seeding.limits.ratio,
@@ -817,11 +834,11 @@ fn category_seeding(category: String, seeding: fangst_downloads::CategorySeeding
     path = "/api/v1/categories/{name}/seeding",
     params(("name" = String, Path)),
     description = "The seeding limits of a category's torrents: its own, or the defaults.",
-    responses((status = 200, body = CategorySeedingDto), (status = 400, body = ApiError), (status = 401, body = ApiError))
+    responses((status = 200, body = CategorySeedingDto), (status = 400, body = ApiError), (status = 401, body = ApiError), (status = 404, body = ApiError, description = "No such category"))
 )]
 async fn get_category_seeding(State(state): State<ApiState>, Path(name): Path<String>) -> Response {
     match state.service.category_seeding(&name).await {
-        Ok(seeding) => category_seeding(name, seeding),
+        Ok(seeding) => category_seeding(seeding),
         Err(e) => queue_error(&e),
     }
 }
@@ -844,7 +861,7 @@ async fn set_category_seeding(
         .set_category_seeding(&name, Some(body.into()))
         .await
     {
-        Ok(seeding) => category_seeding(name, seeding),
+        Ok(seeding) => category_seeding(seeding),
         Err(e) => queue_error(&e),
     }
 }
@@ -854,14 +871,14 @@ async fn set_category_seeding(
     path = "/api/v1/categories/{name}/seeding",
     params(("name" = String, Path)),
     description = "Puts a category back on the default seeding limits.",
-    responses((status = 200, body = CategorySeedingDto), (status = 400, body = ApiError), (status = 401, body = ApiError))
+    responses((status = 200, body = CategorySeedingDto), (status = 400, body = ApiError), (status = 401, body = ApiError), (status = 404, body = ApiError, description = "No such category"))
 )]
 async fn reset_category_seeding(
     State(state): State<ApiState>,
     Path(name): Path<String>,
 ) -> Response {
     match state.service.set_category_seeding(&name, None).await {
-        Ok(seeding) => category_seeding(name, seeding),
+        Ok(seeding) => category_seeding(seeding),
         Err(e) => queue_error(&e),
     }
 }

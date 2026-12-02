@@ -292,6 +292,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No such category",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       },
@@ -383,6 +393,16 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such category",
             "content": {
               "application/json": {
                 "schema": {
@@ -1023,7 +1043,8 @@
         ],
         "properties": {
           "category": {
-            "type": "string"
+            "type": "string",
+            "description": "As stored, without surrounding spaces."
           },
           "custom": {
             "type": "boolean",
@@ -1288,7 +1309,11 @@
       },
       "SeedingLimitsDto": {
         "type": "object",
-        "description": "When a finished torrent stops seeding: at whichever limit it reaches first. A limit left out\nor `null` is no limit of that kind; 0 stops seeding as soon as the download finishes.",
+        "description": "When a finished torrent stops seeding: at whichever limit it reaches first. Both keys are\nrequired; `null` is no limit of that kind, and 0 stops seeding as soon as the download\nfinishes.",
+        "required": [
+          "ratio",
+          "seed_time_secs"
+        ],
         "properties": {
           "ratio": {
             "type": [
@@ -1448,7 +1473,7 @@
           "uploaded_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "Bytes sent to peers since the torrent started in this run.",
+            "description": "Bytes sent to peers over every run, while downloading and seeding.",
             "minimum": 0
           }
         }

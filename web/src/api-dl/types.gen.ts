@@ -42,6 +42,9 @@ export type CategoryChange = {
  * The seeding limits a category's torrents follow.
  */
 export type CategorySeedingDto = {
+    /**
+     * As stored, without surrounding spaces.
+     */
     category: string;
     /**
      * `false` when the category follows the daemon's defaults.
@@ -135,18 +138,19 @@ export type PasswordChange = {
 };
 
 /**
- * When a finished torrent stops seeding: at whichever limit it reaches first. A limit left out
- * or `null` is no limit of that kind; 0 stops seeding as soon as the download finishes.
+ * When a finished torrent stops seeding: at whichever limit it reaches first. Both keys are
+ * required; `null` is no limit of that kind, and 0 stops seeding as soon as the download
+ * finishes.
  */
 export type SeedingLimitsDto = {
     /**
      * Bytes uploaded divided by the torrent's size, uploads while downloading included.
      */
-    ratio?: number | null;
+    ratio: number | null;
     /**
      * Seconds spent seeding after the download finished, over every run of the daemon.
      */
-    seed_time_secs?: number | null;
+    seed_time_secs: number | null;
 };
 
 /**
@@ -214,7 +218,7 @@ export type TorrentStatusDto = {
     seeding: boolean;
     upload_bps: number;
     /**
-     * Bytes sent to peers since the torrent started in this run.
+     * Bytes sent to peers over every run, while downloading and seeding.
      */
     uploaded_bytes: number;
 };
@@ -363,6 +367,10 @@ export type ResetCategorySeedingData = {
 export type ResetCategorySeedingErrors = {
     400: ApiError;
     401: ApiError;
+    /**
+     * No such category
+     */
+    404: ApiError;
 };
 
 export type ResetCategorySeedingError = ResetCategorySeedingErrors[keyof ResetCategorySeedingErrors];
@@ -385,6 +393,10 @@ export type GetCategorySeedingData = {
 export type GetCategorySeedingErrors = {
     400: ApiError;
     401: ApiError;
+    /**
+     * No such category
+     */
+    404: ApiError;
 };
 
 export type GetCategorySeedingError = GetCategorySeedingErrors[keyof GetCategorySeedingErrors];

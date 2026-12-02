@@ -23,10 +23,13 @@ file, and a way for a category to differ, since private trackers ask for more th
   so a changed category applies to torrents already seeding.
 - **Ratio is uploaded bytes over the torrent's size**, uploads while downloading included. Seed
   time counts from the end of the download and adds up over runs.
-- **Restarts continue.** Uploaded bytes and seconds seeded are saved in `torrent_jobs` every
-  `progress.persist_interval_secs`; on start the service seeds every completed torrent whose
-  `seeding_done` is 0 again. Before that it checks the files: a missing, resized or changed file
-  ends seeding for good, so moved media is never downloaded again.
+- **Restarts continue.** Uploaded bytes (while downloading too, and when a job is paused) and
+  seconds seeded are saved in `torrent_jobs` every `progress.persist_interval_secs`; on start the
+  service seeds every completed torrent whose `seeding_done` is 0 again. Before that it checks the
+  files: a missing, resized or changed file inside the job folder ends seeding for good, so moved
+  media is never downloaded again. BEP 47 padding files are never on disk and are not checked.
+  A missing job folder (a volume not mounted yet) or an engine error only skips that start, and
+  restarting seeding never stops the queue: problems are logged, not returned.
 - **Stopping keeps the files.** Reaching a limit removes the torrent from the engine, writes a
   `seeding` entry on the timeline and sets `seeding_done`. Deleting the job stops seeding too.
 

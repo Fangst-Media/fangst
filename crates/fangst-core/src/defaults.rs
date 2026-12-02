@@ -105,11 +105,18 @@ pub struct Safety {
 }
 
 #[derive(Debug)]
-pub struct Error(toml::de::Error);
+pub enum Error {
+    Toml(toml::de::Error),
+    /// A value that parses but is out of its range.
+    Range(&'static str),
+}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "invalid defaults: {}", self.0)
+        match self {
+            Self::Toml(e) => write!(f, "invalid defaults: {e}"),
+            Self::Range(what) => write!(f, "invalid defaults: {what}"),
+        }
     }
 }
 
@@ -119,9 +126,17 @@ impl Defaults {
     /// Parses a defaults file. Config files (#31) will layer on top of the built-in one.
     ///
     /// # Errors
-    /// When the text is not valid TOML or a value is missing or of the wrong type.
+    /// When the text is not valid TOML, or a value is missing, of the wrong type or out of range.
     pub fn parse(text: &str) -> Result<Self, Error> {
-        toml::from_str(text).map_err(Error)
+        let defaults: Self = toml::from_str(text).map_err(Error::Toml)?;
+        if let Some(ratio) = defaults.torrent.seed_ratio
+            && !(ratio.is_finite() && ratio >= 0.0)
+        {
+            return Err(Error::Range(
+                "torrent.seed_ratio must be a number of 0 or more",
+            ));
+        }
+        Ok(defaults)
     }
 
     /// The defaults compiled into the binary.
@@ -193,6 +208,21 @@ mod tests {
         let torrent = Defaults::parse(&text).unwrap().torrent;
         assert_eq!(torrent.seed_ratio, None);
         assert_eq!(torrent.seed_time(), None);
+    }
+
+    #[test]
+    fn seed_ratio_must_be_a_number_of_zero_or_more() {
+        for bad in ["-1.0", "nan", "inf"] {
+            let rest = REST.replace(
+                "listen_port = 1\n",
+                &format!("listen_port = 1\nseed_ratio = {bad}\n"),
+            );
+            let text = format!(
+                "[notify]\ntimeout_secs = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{rest}"
+            );
+            let err = Defaults::parse(&text).unwrap_err();
+            assert!(err.to_string().contains("seed_ratio"), "{bad}: {err}");
+        }
     }
 
     #[test]

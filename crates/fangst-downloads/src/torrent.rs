@@ -26,7 +26,7 @@ pub struct TorrentStatus {
     pub files: Vec<TorrentFile>,
     /// Bytes on disk that passed the hash check: live while running, all of them once completed.
     pub have_bytes: u64,
-    /// Bytes sent to peers in the current run; 0 when not running.
+    /// Bytes sent to peers over every run, while downloading and seeding.
     pub uploaded_bytes: u64,
     pub download_bps: u64,
     pub upload_bps: u64,
@@ -41,9 +41,10 @@ pub struct TorrentFile {
     pub bytes: u64,
 }
 
-/// Running torrents by job id, so their progress can be read while they download.
+/// Running torrents by job id, so their progress can be read while they download or seed. Each
+/// holds the bytes uploaded in earlier runs, since the engine counts from 0 in every run.
 #[derive(Clone, Default)]
-pub(crate) struct Live(Arc<Mutex<HashMap<i64, Watch>>>);
+pub(crate) struct Live(Arc<Mutex<HashMap<i64, (Watch, u64)>>>);
 
 /// Removes its job from [`Live`] when dropped, which also covers a job task that is aborted.
 pub(crate) struct Watching {
@@ -58,21 +59,41 @@ impl Drop for Watching {
 }
 
 impl Live {
-    pub(crate) fn watch(&self, id: i64, watch: Watch) -> Watching {
-        self.0.lock().expect("live lock").insert(id, watch);
+    pub(crate) fn watch(&self, id: i64, watch: Watch, uploaded_before: u64) -> Watching {
+        self.0
+            .lock()
+            .expect("live lock")
+            .insert(id, (watch, uploaded_before));
         Watching {
             live: self.clone(),
             id,
         }
     }
 
+    /// Live progress, with `uploaded_bytes` counted over every run.
     pub(crate) fn progress(&self, id: i64) -> Option<fangst_torrent::Progress> {
         self.0
             .lock()
             .expect("live lock")
             .get(&id)
-            .map(Watch::progress)
+            .map(|(watch, before)| total(watch, *before))
     }
+
+    /// Bytes uploaded over every run by each running torrent, for saving.
+    pub(crate) fn uploaded(&self) -> Vec<(i64, u64)> {
+        self.0
+            .lock()
+            .expect("live lock")
+            .iter()
+            .map(|(id, (watch, before))| (*id, total(watch, *before).uploaded_bytes))
+            .collect()
+    }
+}
+
+fn total(watch: &Watch, uploaded_before: u64) -> fangst_torrent::Progress {
+    let mut progress = watch.progress();
+    progress.uploaded_bytes = progress.uploaded_bytes.saturating_add(uploaded_before);
+    progress
 }
 
 /// The status of a torrent job, or `None` for an unknown id or a usenet job.
@@ -98,6 +119,7 @@ pub(crate) async fn status(
         .map_or_default(|meta| {
             meta.files
                 .into_iter()
+                .filter(|file| !file.padding)
                 .map(|file| TorrentFile {
                     path: file
                         .path
@@ -124,7 +146,10 @@ pub(crate) async fn status(
             },
             |p| p.have_bytes,
         ),
-        uploaded_bytes: progress.map_or(0, |p| p.uploaded_bytes),
+        uploaded_bytes: match progress {
+            Some(p) => p.uploaded_bytes,
+            None => store.seeded(id).await?.uploaded_bytes,
+        },
         download_bps: progress.map_or(0, |p| p.download_bps),
         upload_bps: progress.map_or(0, |p| p.upload_bps),
         seeding: job.status == Status::Completed && progress.is_some(),
@@ -261,6 +286,13 @@ fn describe_metadata(what: &str, meta: &Metadata) -> String {
     )
 }
 
+/// A downloaded torrent, still in the engine, ready to seed.
+pub(crate) struct Finished {
+    pub(crate) download: Download,
+    /// Bytes uploaded in earlier runs; the engine's own count started with this run.
+    pub(crate) uploaded_before: u64,
+}
+
 /// Runs torrent jobs on one engine. Unlike usenet jobs, several run at once, since a torrent's
 /// speed depends on its peers and one slow swarm must not hold up the rest.
 #[derive(Clone)]
@@ -282,15 +314,15 @@ impl TorrentRunner {
         self.store
             .set_status(job.id, Status::Downloading, None)
             .await?;
-        if let Some(download) = self.execute(job).await? {
-            download.stop().await;
+        if let Some(finished) = self.execute(job).await? {
+            finished.download.stop().await;
         }
         Ok(())
     }
 
     /// [`TorrentRunner::run`] for a job whose status the caller already set to downloading.
     /// Returns the finished torrent, still in the engine, for the caller to seed.
-    pub(crate) async fn execute(&self, job: &Job) -> Result<Option<Download>, Error> {
+    pub(crate) async fn execute(&self, job: &Job) -> Result<Option<Finished>, Error> {
         let running = self.store.start_meter(job.id);
         let outcome = self.download(job, &running.meter).await?;
         running.finish().await?;
@@ -312,7 +344,7 @@ impl TorrentRunner {
 
     /// Fetches the metadata if needed and downloads the torrent. Returns the finished torrent, or
     /// why it fails.
-    async fn download(&self, job: &Job, meter: &Meter) -> Result<Result<Download, String>, Error> {
+    async fn download(&self, job: &Job, meter: &Meter) -> Result<Result<Finished, String>, Error> {
         let out = self.store.job_folder(job, &self.root).await?;
         let row = self.store.torrent(job.id).await?;
         let metainfo = if let Some(bytes) = row.metainfo {
@@ -339,7 +371,8 @@ impl TorrentRunner {
             Ok(download) => download,
             Err(e) => return Ok(Err(e.to_string())),
         };
-        let _watching = self.live.watch(job.id, download.watch());
+        let uploaded_before = self.store.seeded(job.id).await?.uploaded_bytes;
+        let _watching = self.live.watch(job.id, download.watch(), uploaded_before);
         let kept = download.kept_bytes();
         let total = download.total_bytes();
         meter.set_target(total);
@@ -364,7 +397,10 @@ impl TorrentRunner {
                         &format!("downloaded {} bytes from peers", total - kept),
                     )
                     .await?;
-                Ok(Ok(download))
+                Ok(Ok(Finished {
+                    download,
+                    uploaded_before,
+                }))
             }
             Err(e) => {
                 download.stop().await;

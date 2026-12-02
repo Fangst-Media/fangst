@@ -348,6 +348,59 @@ async fn seeding_after_a_restart_refuses_missing_pieces() {
     }
 }
 
+/// A torrent with a BEP 47 padding file between a.bin and b.bin, as hybrid torrents have. It is
+/// built from a real zero-filled `.pad/<n>` file and then marked as padding, which keeps the piece
+/// hashes valid, since a padding file's bytes count as zeros.
+async fn padded_torrent(dir: &Path) -> (Vec<u8>, u64) {
+    let source = dir.join("Padded.Release");
+    write_release(&source);
+    let pad = u64::from(PIECE) - (A_LEN as u64 % u64::from(PIECE));
+    std::fs::create_dir_all(source.join(".pad")).unwrap();
+    std::fs::write(
+        source.join(".pad").join(pad.to_string()),
+        vec![0u8; usize::try_from(pad).unwrap()],
+    )
+    .unwrap();
+    let plain = fangst_torrent::create_torrent(&source, Vec::new(), Some(PIECE))
+        .await
+        .unwrap();
+    let entry = format!(
+        "d6:lengthi{pad}e4:pathl4:.pad{}:{pad}ee",
+        pad.to_string().len()
+    );
+    let at = plain
+        .windows(entry.len())
+        .position(|w| w == entry.as_bytes())
+        .expect("the padding file is in the torrent");
+    let mut torrent = plain[..=at].to_vec();
+    // Keys of a bencoded dictionary are sorted, and `attr` comes before `length`.
+    torrent.extend_from_slice(b"4:attr1:p");
+    torrent.extend_from_slice(&plain[at + 1..]);
+    (torrent, pad)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_a_torrent_with_padding_files_needs_only_the_real_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (torrent, pad) = padded_torrent(dir.path()).await;
+    let meta = fangst_torrent::inspect(&torrent).unwrap();
+    let pads: Vec<_> = meta.files.iter().filter(|f| f.padding).collect();
+    assert_eq!(pads.len(), 1);
+    assert_eq!(pads[0].len, pad);
+    assert_eq!(meta.total_bytes, (A_LEN + B_LEN) as u64 + pad);
+
+    // librqbit never writes padding files, so a finished download has only a.bin and b.bin.
+    let folder = dir.path().join("seed");
+    write_release(&folder);
+    let engine = Engine::start(config()).await.unwrap();
+    let seed = engine
+        .start_seed(&torrent, &folder)
+        .await
+        .expect("padding files are not needed on disk");
+    seed.stop().await;
+    assert!(!folder.join(".pad").exists());
+}
+
 #[tokio::test]
 async fn unsafe_and_broken_input_is_refused() {
     let engine = Engine::start(config()).await.unwrap();

@@ -158,6 +158,8 @@ pub enum Error {
     /// The torrent is already job `0`.
     DuplicateTorrent(i64),
     NotFound(i64),
+    /// No category of this name was created, and no job carries it.
+    CategoryNotFound(String),
     Corrupt(String),
     Download(String),
     InvalidState {
@@ -181,6 +183,7 @@ impl fmt::Display for Error {
             Self::InvalidTorrent(e) => write!(f, "{e}"),
             Self::DuplicateTorrent(id) => write!(f, "this torrent is already job {id}"),
             Self::NotFound(id) => write!(f, "job {id} does not exist"),
+            Self::CategoryNotFound(name) => write!(f, "category {name} does not exist"),
             Self::Corrupt(e) => write!(f, "downloads.db holds unexpected data: {e}"),
             Self::Download(e) => write!(f, "download failed: {e}"),
             Self::InvalidState { id, status, action } => {
