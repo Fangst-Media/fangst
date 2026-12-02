@@ -283,3 +283,38 @@ async fn a_queued_job_starts_once_a_server_is_added() {
     assert_eq!(job.status, JobStatus::Queued);
     worker.abort();
 }
+
+#[tokio::test]
+async fn the_stored_password_never_goes_to_another_host() {
+    let h = harness().await;
+    let (_, body) = json_call(&h, "POST", "/api/v1/servers", &server_body(&h, RIGHT)).await;
+    let added: ServerDto = serde_json::from_str(&body).unwrap();
+    let (_, listing) = call(&h, "GET", "/api/v1/servers", Body::empty()).await;
+    assert!(!listing.contains(RIGHT), "{listing}");
+
+    let mut moved = server_body(&h, RIGHT);
+    moved.as_object_mut().unwrap().remove("password");
+    moved["host"] = json!("127.0.0.2");
+    for skip_test in [false, true] {
+        moved["skip_test"] = json!(skip_test);
+        let (status, body) =
+            json_call(&h, "PUT", &format!("/api/v1/servers/{}", added.id), &moved).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "skip_test {skip_test}: {body}"
+        );
+        assert!(body.contains("enter the password again"), "{body}");
+    }
+    assert_eq!(listed(&h).await, [added]);
+}
+
+#[tokio::test]
+async fn a_body_that_does_not_parse_is_a_400_not_a_failed_test() {
+    let h = harness().await;
+    let mut body = server_body(&h, RIGHT);
+    body["priority"] = serde_json::Value::Null;
+    let (status, text) = json_call(&h, "POST", "/api/v1/servers", &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(serde_json::from_str::<fangst_dl_api::ServerTestResult>(&text).is_err());
+}

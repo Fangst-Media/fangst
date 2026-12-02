@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { CategorySeedingDto } from '../../api-dl'
 import { resetCategorySeeding, setCategorySeeding } from '../../api-dl'
 import { unwrap } from '../../lib/dl-api'
@@ -24,6 +24,8 @@ function hours(seconds: number | null | undefined): string {
 export function CategorySeedingForm({ seeding }: { seeding: CategorySeedingDto }) {
   const queryClient = useQueryClient()
   const name = seeding.category
+  // Category names may hold spaces, which an element id can't.
+  const id = useId()
   const [ratio, setRatio] = useState(
     seeding.limits.ratio === null ? '' : String(seeding.limits.ratio)
   )
@@ -71,11 +73,11 @@ export function CategorySeedingForm({ seeding }: { seeding: CategorySeedingDto }
       }}
     >
       <div>
-        <label htmlFor={`ratio-${name}`} className="block text-sm text-foreground">
+        <label htmlFor={`${id}-ratio`} className="block text-sm text-foreground">
           Ratio
         </label>
         <input
-          id={`ratio-${name}`}
+          id={`${id}-ratio`}
           inputMode="decimal"
           placeholder="no limit"
           value={ratio}
@@ -84,14 +86,12 @@ export function CategorySeedingForm({ seeding }: { seeding: CategorySeedingDto }
         />
       </div>
       <div>
-        <label htmlFor={`time-${name}`} className="block text-sm text-foreground">
+        <label htmlFor={`${id}-time`} className="block text-sm text-foreground">
           Seed time (hours)
         </label>
         <input
-          id={`time-${name}`}
-          type="number"
-          min={0}
-          step="any"
+          id={`${id}-time`}
+          inputMode="decimal"
           placeholder="no limit"
           value={time}
           onChange={(e) => setTime(e.target.value)}

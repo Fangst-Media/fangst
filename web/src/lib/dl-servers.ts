@@ -89,6 +89,34 @@ export function formValues(server: ServerDto): ServerFormValues {
   }
 }
 
+/** Why the form can't be sent as it is, or `null`. Number fields left empty read as `NaN`. */
+export function formProblem(values: ServerFormValues): string | null {
+  if (!Number.isInteger(values.port) || values.port < 1 || values.port > 65535) {
+    return 'Port must be a whole number from 1 to 65535.'
+  }
+  if (!Number.isInteger(values.connections) || values.connections < 1) {
+    return 'Connections must be a whole number of 1 or more.'
+  }
+  if (Number.isFinite(values.priority) && !Number.isInteger(values.priority)) {
+    return 'Priority must be a whole number.'
+  }
+  return null
+}
+
+/**
+ * Whether the saved password would go to another host, port or user, or without TLS. The
+ * daemon refuses to keep the password then, so the user has to enter it again.
+ */
+export function movesPassword(values: ServerFormValues, server: ServerDto): boolean {
+  const username = values.username.trim()
+  return (
+    values.host.trim() !== server.host ||
+    values.port !== server.port ||
+    (server.tls && !values.tls) ||
+    (username === '' ? null : username) !== (server.username ?? null)
+  )
+}
+
 function settings(values: ServerFormValues) {
   const username = values.username.trim()
   return {
@@ -98,7 +126,7 @@ function settings(values: ServerFormValues) {
     tls: values.tls,
     username: username === '' ? null : username,
     connections: values.connections,
-    priority: values.priority,
+    priority: Number.isFinite(values.priority) ? values.priority : 0,
     backfill: values.backfill,
     enabled: values.enabled,
   }

@@ -111,15 +111,21 @@ impl Service {
         self.stored_servers()?.servers.list().await
     }
 
-    /// The stored password of a server in plain text, for testing it before a change is saved.
-    /// Never send it to a client.
+    /// The stored password of a server in plain text, for testing `settings` before they are
+    /// saved. Refused when the settings would send it to another host, port or user, or without
+    /// TLS. Never send it to a client.
     ///
     /// # Errors
-    /// [`Error::NotFound`] for an unknown server, or a database error.
-    pub async fn server_password(&self, id: i64) -> Result<Option<String>, Error> {
-        let stored = self.stored_servers()?;
-        stored.servers.get(id).await?;
-        stored.servers.password(id).await
+    /// [`Error::Invalid`] when the password would move, [`Error::NotFound`] for an unknown server.
+    pub async fn password_for_retest(
+        &self,
+        id: i64,
+        settings: &ServerSettings,
+    ) -> Result<Option<String>, Error> {
+        self.stored_servers()?
+            .servers
+            .password_for_retest(id, settings)
+            .await
     }
 
     /// # Errors

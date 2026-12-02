@@ -1,6 +1,7 @@
 //! Usenet servers: testing one, and the servers the daemon keeps in its database.
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -278,8 +279,13 @@ pub(crate) async fn list_servers(State(state): State<ApiState>) -> Response {
 )]
 pub(crate) async fn add_server(
     State(state): State<ApiState>,
-    Json(input): Json<ServerInput>,
+    input: Result<Json<ServerInput>, JsonRejection>,
 ) -> Response {
+    // 422 means a failed connection test on these routes, so a body that doesn't parse is a 400.
+    let Json(input) = match input {
+        Ok(input) => input,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
+    };
     let settings = match (ServerSettings {
         name: input.name,
         host: input.host,
@@ -329,8 +335,12 @@ pub(crate) async fn add_server(
 pub(crate) async fn update_server(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
-    Json(update): Json<ServerUpdate>,
+    update: Result<Json<ServerUpdate>, JsonRejection>,
 ) -> Response {
+    let Json(update) = match update {
+        Ok(update) => update,
+        Err(e) => return error(StatusCode::BAD_REQUEST, e.body_text()),
+    };
     let change = match (update.password, update.clear_password) {
         (Some(_), true) => {
             return error(
@@ -362,7 +372,7 @@ pub(crate) async fn update_server(
         let password = match &change {
             Password::Set(password) => Some(password.clone()),
             Password::Clear => None,
-            Password::Keep => match state.service.server_password(id).await {
+            Password::Keep => match state.service.password_for_retest(id, &settings).await {
                 Ok(password) => password,
                 Err(e) => return queue_error(&e),
             },

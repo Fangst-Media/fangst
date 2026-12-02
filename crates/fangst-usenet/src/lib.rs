@@ -161,7 +161,7 @@ struct Job {
 }
 
 /// Servers are tracked in a u64 bitmask per segment.
-const MAX_SERVERS: usize = 64;
+pub const MAX_SERVERS: usize = 64;
 
 struct FileState {
     /// Position in the NZB; `Job::file` is the position in `Shared::files` instead.

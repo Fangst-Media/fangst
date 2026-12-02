@@ -24,7 +24,7 @@ describe('CategorySeedingForm', () => {
       wrapper: queryWrapper(makeQueryClient()),
     })
 
-    expect(screen.getByLabelText('Seed time (hours)')).toHaveValue(168)
+    expect(screen.getByLabelText('Seed time (hours)')).toHaveValue('168')
     expect(
       screen.queryByRole('button', { name: 'Use the defaults for tv' })
     ).not.toBeInTheDocument()

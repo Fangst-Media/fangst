@@ -282,3 +282,122 @@ async fn usenet_jobs_wait_for_a_server_and_start_once_one_is_set() {
     .expect("the job ran once a server was set");
     worker.abort();
 }
+
+#[tokio::test]
+async fn keeping_the_password_is_refused_when_it_would_go_somewhere_else() {
+    let s = setup().await;
+    let id = s
+        .servers
+        .add(&settings("main", 0), Some("kept-pass"))
+        .await
+        .unwrap();
+    let elsewhere: [(&str, Change); 4] = [
+        ("another host", |v| v.host = "other.example.com".to_owned()),
+        ("another port", |v| v.port = 443),
+        ("TLS switched off", |v| v.tls = false),
+        ("another username", |v| {
+            v.username = Some("someone".to_owned());
+        }),
+    ];
+    for (what, change) in elsewhere {
+        let mut changed = settings("main", 0);
+        change(&mut changed);
+        assert!(
+            matches!(
+                s.servers.update(id, &changed, Password::Keep).await,
+                Err(Error::Invalid(_))
+            ),
+            "{what}"
+        );
+        assert!(
+            matches!(
+                s.servers.password_for_retest(id, &changed).await,
+                Err(Error::Invalid(_))
+            ),
+            "{what}: the stored password is not handed out for a test either"
+        );
+    }
+    assert_eq!(
+        s.servers.list().await.unwrap()[0].settings,
+        settings("main", 0),
+        "nothing was changed"
+    );
+
+    let mut same_place = settings("main", 0);
+    same_place.connections = 5;
+    same_place.priority = 3;
+    assert_eq!(
+        s.servers
+            .password_for_retest(id, &same_place)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("kept-pass")
+    );
+    s.servers
+        .update(id, &same_place, Password::Keep)
+        .await
+        .unwrap();
+
+    let mut new_host = settings("main", 0);
+    new_host.host = "other.example.com".to_owned();
+    s.servers
+        .update(id, &new_host, Password::Set("new-pass".to_owned()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_password_this_master_key_cannot_open_leaves_out_only_that_server() {
+    let s = setup().await;
+    s.servers
+        .add(&settings("sealed", 0), Some("other-key-pass"))
+        .await
+        .unwrap();
+    let store = Store::open(&s.db).await.unwrap();
+    let other_key = Servers::new(&store, Arc::new(MasterKey::from_bytes(&[9; 32])));
+    let mut open = settings("open", 1);
+    open.username = None;
+    other_key.add(&open, None).await.unwrap();
+
+    let pools = other_key.pools(TIMEOUTS).await.unwrap();
+    let names: Vec<&str> = pools.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["open"]);
+}
+
+#[tokio::test]
+async fn no_more_enabled_servers_than_a_download_can_use() {
+    let s = setup().await;
+    for n in 0..fangst_usenet::MAX_SERVERS {
+        s.servers
+            .add(&settings(&format!("s{n}"), 0), None)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        s.servers.add(&settings("one-more", 0), None).await,
+        Err(Error::Invalid(_))
+    ));
+    let mut off = settings("off", 0);
+    off.enabled = false;
+    let id = s.servers.add(&off, None).await.unwrap();
+    off.enabled = true;
+    assert!(matches!(
+        s.servers.update(id, &off, Password::Keep).await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_deleted_server_id_is_never_given_out_again() {
+    let s = setup().await;
+    let first = s
+        .servers
+        .add(&settings("a", 0), Some("a-pass"))
+        .await
+        .unwrap();
+    s.servers.delete(first).await.unwrap();
+    let second = s.servers.add(&settings("b", 0), None).await.unwrap();
+    assert_ne!(first, second);
+    assert!(!s.servers.list().await.unwrap()[0].has_password);
+}

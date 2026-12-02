@@ -5,7 +5,9 @@ import {
   NEW_SERVER,
   type ServerFormValues,
   ServerTestFailedError,
+  formProblem,
   formValues,
+  movesPassword,
 } from '../../lib/dl-servers'
 
 const input =
@@ -54,9 +56,23 @@ export function ServerForm({ server, onSaved, onCancel }: Props) {
     server === null ? NEW_SERVER : formValues(server)
   )
   const save = useSaveServer(onSaved)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [skipping, setSkipping] = useState(false)
   const set = <K extends keyof ServerFormValues>(key: K, value: ServerFormValues[K]) =>
     setValues((current) => ({ ...current, [key]: value }))
-  const submit = (skipTest: boolean) => save.mutate({ id: server?.id ?? null, values, skipTest })
+  const submit = (skipTest: boolean) => {
+    const found = formProblem(values)
+    setProblem(found)
+    if (found !== null) return
+    setSkipping(skipTest)
+    save.mutate({ id: server?.id ?? null, values, skipTest })
+  }
+  const askAgain =
+    server?.has_password === true &&
+    values.password === '' &&
+    !values.clearPassword &&
+    movesPassword(values, server)
+  const shown = (n: number) => (Number.isFinite(n) ? n : '')
   const failure = save.error instanceof ServerTestFailedError ? save.error.result : null
   const prefix = `server-${server?.id ?? 'new'}`
 
@@ -101,7 +117,7 @@ export function ServerForm({ server, onSaved, onCancel }: Props) {
             min={1}
             max={65535}
             required
-            value={values.port}
+            value={shown(values.port)}
             onChange={(e) => set('port', e.target.valueAsNumber)}
             className={input}
           />
@@ -113,7 +129,7 @@ export function ServerForm({ server, onSaved, onCancel }: Props) {
             min={1}
             max={100}
             required
-            value={values.connections}
+            value={shown(values.connections)}
             onChange={(e) => set('connections', e.target.valueAsNumber)}
             className={input}
           />
@@ -133,21 +149,37 @@ export function ServerForm({ server, onSaved, onCancel }: Props) {
             type="password"
             autoComplete="new-password"
             placeholder={server?.has_password ? 'Leave empty to keep the saved password' : ''}
+            aria-describedby={`${prefix}-password-hint`}
             value={values.password}
             disabled={values.clearPassword}
             onChange={(e) => set('password', e.target.value)}
             className={input}
           />
+          <p id={`${prefix}-password-hint`} className="mt-1 text-xs text-muted">
+            {askAgain ? (
+              <span className="text-amber-400">
+                Enter the password again: the saved one is only sent to the host, port and user it
+                was saved for.
+              </span>
+            ) : server?.has_password ? (
+              'A password is saved; leave the field empty to keep it.'
+            ) : (
+              'Never shown again once saved.'
+            )}
+          </p>
         </Field>
         <Field id={`${prefix}-priority`} label="Priority">
           <input
             id={`${prefix}-priority`}
             type="number"
-            value={values.priority}
+            value={shown(values.priority)}
+            aria-describedby={`${prefix}-priority-hint`}
             onChange={(e) => set('priority', e.target.valueAsNumber)}
             className={input}
           />
-          <p className="mt-1 text-xs text-muted">Lower numbers are tried first.</p>
+          <p id={`${prefix}-priority-hint`} className="mt-1 text-xs text-muted">
+            Lower numbers are tried first.
+          </p>
         </Field>
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-2">
@@ -178,6 +210,11 @@ export function ServerForm({ server, onSaved, onCancel }: Props) {
           />
         )}
       </div>
+      {problem !== null && (
+        <p role="alert" className="text-sm text-red-400">
+          {problem}
+        </p>
+      )}
       {save.error && (
         <div role="alert" className="rounded-md border border-red-400/40 bg-red-400/10 p-3 text-sm">
           {failure === null ? (
@@ -196,13 +233,15 @@ export function ServerForm({ server, onSaved, onCancel }: Props) {
           disabled={save.isPending}
           className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 disabled:opacity-50"
         >
-          {save.isPending ? 'Testing…' : 'Test and save'}
+          {save.isPending ? (skipping ? 'Saving…' : 'Testing…') : 'Test and save'}
         </button>
         {failure !== null && (
           <button
             type="button"
             disabled={save.isPending}
-            onClick={() => submit(true)}
+            onClick={(event) => {
+              if (event.currentTarget.form?.reportValidity() !== false) submit(true)
+            }}
             className="rounded-md border border-border px-4 py-2 text-sm text-foreground hover:bg-card disabled:opacity-50"
           >
             Save without testing

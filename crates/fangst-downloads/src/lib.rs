@@ -672,11 +672,21 @@ impl Runner {
     }
 
     pub(crate) async fn run(&self, job: &Job) -> Result<(), Error> {
+        // Taken once, so a server removed while the job runs can't leave it with none.
+        let servers = self.servers.current();
+        if servers.is_empty() {
+            // Stays queued; the queue waits for a server before trying again.
+            return Ok(());
+        }
         self.store
             .set_status(job.id, Status::Downloading, None)
             .await?;
+        let pinned = Self {
+            servers: ServerList::new(servers.to_vec()),
+            ..self.clone()
+        };
         let running = self.store.start_meter(job.id);
-        let failure = self.download(job, &running.meter).await?;
+        let failure = pinned.download(job, &running.meter).await?;
         running.finish().await?;
         match failure {
             Some(reason) => {

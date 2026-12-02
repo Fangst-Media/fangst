@@ -103,4 +103,25 @@ describe('ServerForm', () => {
     await waitFor(() => expect(requests).toHaveLength(1))
     expect(await bodyOf(requests[0])).toMatchObject({ password: null, clear_password: true })
   })
+
+  it('sends an emptied priority as 0 and refuses an emptied port without sending anything', async () => {
+    const requests = stubFetch(() => jsonResponse({ ...stored, priority: 0 }))
+    const onSaved = renderForm(stored)
+
+    fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Test and save' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect((await bodyOf(requests[0])).priority).toBe(0)
+
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '' } })
+    fireEvent.submit(screen.getByRole('form', { name: 'Edit main' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Port')
+    expect(requests).toHaveLength(1)
+  })
+
+  it('asks for the password again when the host changes', () => {
+    renderForm(stored)
+    fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'other.example.com' } })
+    expect(screen.getByText(/enter the password again/i)).toBeInTheDocument()
+  })
 })

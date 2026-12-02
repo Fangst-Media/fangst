@@ -71,11 +71,21 @@ pub struct StoredServer {
 
 /// What an update does to the stored password. A form that doesn't show the password sends
 /// `Keep`, so saving it never wipes the password by accident.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Password {
     Keep,
     Set(String),
     Clear,
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Keep => "Keep",
+            Self::Set(_) => "Set(<redacted>)",
+            Self::Clear => "Clear",
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -98,6 +108,15 @@ fn one_line(what: &str, value: &str, max: usize) -> Result<(), Error> {
 }
 
 impl ServerSettings {
+    /// Whether the stored password would be sent somewhere it wasn't meant for: another host,
+    /// port or user, or over plain TCP where it went over TLS.
+    fn moves_password(&self, stored: &Self) -> bool {
+        self.host != stored.host
+            || self.port != stored.port
+            || (stored.tls && !self.tls)
+            || self.username != stored.username
+    }
+
     /// These settings trimmed and checked, as they would be stored.
     ///
     /// # Errors
@@ -185,7 +204,47 @@ impl TryFrom<Row> for StoredServer {
     }
 }
 
+const MOVED_PASSWORD: &str =
+    "enter the password again when changing the host, port, username or turning TLS off";
+
 impl Servers {
+    /// A download refuses more servers than this, so storing more would fail every usenet job.
+    async fn check_room(&self, settings: &ServerSettings, id: Option<i64>) -> Result<(), Error> {
+        if !settings.enabled {
+            return Ok(());
+        }
+        let others: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM servers WHERE enabled = 1 AND id IS NOT ?")
+                .bind(id)
+                .fetch_one(&self.store.pool)
+                .await?;
+        if usize::try_from(others).unwrap_or(usize::MAX) >= fangst_usenet::MAX_SERVERS {
+            return Err(Error::Invalid(format!(
+                "at most {} servers can be enabled at once; disable one first",
+                fangst_usenet::MAX_SERVERS
+            )));
+        }
+        Ok(())
+    }
+
+    /// The stored password, for testing changed settings before they are saved. Refused when the
+    /// settings would send it to another host, port or user, or without TLS.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] when the password would move, [`Error::NotFound`] for an unknown server.
+    pub async fn password_for_retest(
+        &self,
+        id: i64,
+        settings: &ServerSettings,
+    ) -> Result<Option<String>, Error> {
+        let settings = check(settings)?;
+        let stored = self.get(id).await?;
+        if stored.has_password && settings.moves_password(&stored.settings) {
+            return Err(Error::Invalid(MOVED_PASSWORD.to_owned()));
+        }
+        self.password(id).await
+    }
+
     #[must_use]
     pub fn new(store: &Store, key: Arc<MasterKey>) -> Self {
         Self {
@@ -219,6 +278,7 @@ impl Servers {
         password: Option<&str>,
     ) -> Result<i64, Error> {
         let settings = check(settings)?;
+        self.check_room(&settings, None).await?;
         let id = sqlx::query_scalar(
             "INSERT INTO servers
                 (name, host, port, tls, username, connections, priority, backfill, enabled,
@@ -252,6 +312,14 @@ impl Servers {
         password: Password,
     ) -> Result<(), Error> {
         let settings = check(settings)?;
+        let stored = self.get(id).await?;
+        if password == Password::Keep
+            && stored.has_password
+            && settings.moves_password(&stored.settings)
+        {
+            return Err(Error::Invalid(MOVED_PASSWORD.to_owned()));
+        }
+        self.check_room(&settings, Some(id)).await?;
         let result = sqlx::query(
             "UPDATE servers SET name = ?, host = ?, port = ?, tls = ?, username = ?,
                 connections = ?, priority = ?, backfill = ?, enabled = ?
@@ -318,18 +386,37 @@ impl Servers {
             if !settings.enabled {
                 continue;
             }
+            // A server that can't be set up is left out with a warning rather than failing them
+            // all: the daemon must still start so the server can be fixed in the UI.
             let tls = if settings.tls {
                 if tls.is_none() {
-                    tls = Some(fangst_nntp::native_tls_config().map_err(|e| {
-                        Error::Download(format!("loading the system's TLS roots: {e}"))
-                    })?);
+                    match fangst_nntp::native_tls_config() {
+                        Ok(config) => tls = Some(config),
+                        Err(e) => {
+                            eprintln!(
+                                "warning: server {}: the system's TLS roots can't be loaded, so it is left out: {e}",
+                                settings.name
+                            );
+                            continue;
+                        }
+                    }
                 }
                 tls.clone()
             } else {
                 None
             };
             let credentials = match settings.username {
-                Some(user) => Some((user, self.password(server.id).await?.unwrap_or_default())),
+                Some(user) => match self.password(server.id).await {
+                    Ok(password) => Some((user, password.unwrap_or_default())),
+                    Err(e @ (Error::Secret(_) | Error::Corrupt(_))) => {
+                        eprintln!(
+                            "warning: server {}: its stored password can't be opened with this master key, so it is left out until the password is entered again: {e}",
+                            settings.name
+                        );
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                },
                 None => None,
             };
             let max_connections = usize::try_from(settings.connections).map_err(|_| {

@@ -142,6 +142,15 @@ impl UsenetArgs {
         }
     }
 
+    /// For the daemon: each stored server opens as many connections as it is set to, so
+    /// `--connections` only describes the first server it seeds.
+    fn serve_options(&self) -> Options {
+        Options {
+            connections: fangst_downloads::MAX_SERVER_CONNECTIONS as usize,
+            ..self.options()
+        }
+    }
+
     fn options(&self) -> Options {
         Options {
             connections: self.connections,
@@ -338,7 +347,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         store,
         servers: fangst_downloads::ServerList::new(pools),
         root: args.data_dir.join("downloads"),
-        options: args.usenet.options(),
+        options: args.usenet.serve_options(),
         post_processors: registry.post_processors.clone(),
     };
     let mut service = fangst_downloads::Service::new(runner)
@@ -426,7 +435,10 @@ async fn seed_first_server(
             settings.host
         )));
     }
-    servers.add(&settings, password.as_deref()).await?;
+    servers
+        .add(&settings, password.as_deref())
+        .await
+        .context("saving --host as the first usenet server")?;
     Ok(Some(format!(
         "saved --host {} as the first usenet server; change servers in the web UI or API from now on",
         settings.host
@@ -713,6 +725,21 @@ mod tests {
             Command::Serve(args) => *args,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn serve_lets_each_stored_server_open_its_own_connection_count() {
+        let args = serve_args(&["--connections", "8"]);
+        assert_eq!(
+            args.usenet.serve_options().connections,
+            fangst_downloads::MAX_SERVER_CONNECTIONS as usize,
+            "--connections only seeds the first server; it must not cap the stored ones"
+        );
+        assert_eq!(
+            args.usenet.options().connections,
+            8,
+            "download still uses the flag"
+        );
     }
 
     fn provider_ids(flags: &[&str], env: &[(&str, &str)]) -> anyhow::Result<Vec<String>> {
