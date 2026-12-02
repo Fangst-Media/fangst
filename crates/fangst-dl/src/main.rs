@@ -353,7 +353,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         .with_seeding(fangst_torrent::SeedLimits {
             ratio: defaults.torrent.seed_ratio,
             time: defaults.torrent.seed_time(),
-        });
+        })
+        .with_stored_servers(servers, args.usenet.timeouts());
     let engine = args
         .torrent
         .engine(&args.data_dir, &defaults.torrent)

@@ -97,6 +97,16 @@ fn one_line(what: &str, value: &str, max: usize) -> Result<(), Error> {
     Ok(())
 }
 
+impl ServerSettings {
+    /// These settings trimmed and checked, as they would be stored.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] naming what to fix.
+    pub fn validated(&self) -> Result<Self, Error> {
+        check(self)
+    }
+}
+
 fn check(settings: &ServerSettings) -> Result<ServerSettings, Error> {
     let host = settings.host.trim();
     if host.is_empty() {
@@ -280,6 +290,16 @@ impl Servers {
             return Err(Error::NotFound(id));
         }
         self.secrets.delete(&secret_name(id)).await
+    }
+
+    /// # Errors
+    /// [`Error::NotFound`] for an unknown server, or a database error.
+    pub async fn get(&self, id: i64) -> Result<StoredServer, Error> {
+        self.list()
+            .await?
+            .into_iter()
+            .find(|server| server.id == id)
+            .ok_or(Error::NotFound(id))
     }
 
     /// Connection pools for the enabled servers, in the order they are tried.

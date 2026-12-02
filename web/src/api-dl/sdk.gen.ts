@@ -2,7 +2,7 @@
 
 import type { Client, Options as Options2, TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddJobData, AddJobErrors, AddJobResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, EventsData, EventsErrors, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, TestServerData, TestServerErrors, TestServerResponses } from './types.gen';
+import type { AddJobData, AddJobErrors, AddJobResponses, AddServerData, AddServerErrors, AddServerResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, DeleteServerData, DeleteServerErrors, DeleteServerResponses, EventsData, EventsErrors, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, ListServersData, ListServersErrors, ListServersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, TestServerData, TestServerErrors, TestServerResponses, UpdateServerData, UpdateServerErrors, UpdateServerResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -245,6 +245,36 @@ export const jobTorrent = <ThrowOnError extends boolean = false>(options: Option
 });
 
 /**
+ * The stored usenet servers in the order they are tried. Passwords are never returned.
+ */
+export const listServers = <ThrowOnError extends boolean = false>(options?: Options<ListServersData, ThrowOnError>) => (options?.client ?? client).get<ListServersResponses, ListServersErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/servers',
+    ...options
+});
+
+/**
+ * Tests the server, then saves it. Later usenet jobs use it; a running job keeps its servers. A failed test saves nothing and returns the test result with its cause.
+ */
+export const addServer = <ThrowOnError extends boolean = false>(options: Options<AddServerData, ThrowOnError>) => (options.client ?? client).post<AddServerResponses, AddServerErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/servers',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Connects with every requested connection at once and logs in. A failed test is still a 200; read `ok` and `cause`.
  */
 export const testServer = <ThrowOnError extends boolean = false>(options: Options<TestServerData, ThrowOnError>) => (options.client ?? client).post<TestServerResponses, TestServerErrors, ThrowOnError>({
@@ -254,6 +284,36 @@ export const testServer = <ThrowOnError extends boolean = false>(options: Option
             type: 'apiKey'
         }],
     url: '/api/v1/servers/test',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Removes a server and its password. A running job keeps using it until it ends.
+ */
+export const deleteServer = <ThrowOnError extends boolean = false>(options: Options<DeleteServerData, ThrowOnError>) => (options.client ?? client).delete<DeleteServerResponses, DeleteServerErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/servers/{id}',
+    ...options
+});
+
+/**
+ * Replaces a server's settings. An enabled server is tested first with the password it will use; a failed test changes nothing.
+ */
+export const updateServer = <ThrowOnError extends boolean = false>(options: Options<UpdateServerData, ThrowOnError>) => (options.client ?? client).put<UpdateServerResponses, UpdateServerErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/servers/{id}',
     ...options,
     headers: {
         'Content-Type': 'application/json',

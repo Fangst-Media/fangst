@@ -933,9 +933,99 @@
         }
       }
     },
+    "/api/v1/servers": {
+      "get": {
+        "tags": [
+          "servers"
+        ],
+        "description": "The stored usenet servers in the order they are tried. Passwords are never returned.",
+        "operationId": "list_servers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ServerDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "servers"
+        ],
+        "description": "Tests the server, then saves it. Later usenet jobs use it; a running job keeps its servers. A failed test saves nothing and returns the test result with its cause.",
+        "operationId": "add_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The connection test failed; nothing was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerTestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/servers/test": {
       "post": {
-        "tags": [],
+        "tags": [
+          "servers"
+        ],
         "description": "Connects with every requested connection at once and logs in. A failed test is still a 200; read `ok` and `cause`.",
         "operationId": "test_server",
         "requestBody": {
@@ -968,6 +1058,123 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/servers/{id}": {
+      "put": {
+        "tags": [
+          "servers"
+        ],
+        "description": "Replaces a server's settings. An enabled server is tested first with the password it will use; a failed test changes nothing.",
+        "operationId": "update_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The connection test failed; nothing was changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerTestResult"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "servers"
+        ],
+        "description": "Removes a server and its password. A running job keeps using it until it ends.",
+        "operationId": "delete_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1346,6 +1553,126 @@
         },
         "additionalProperties": false
       },
+      "ServerDto": {
+        "type": "object",
+        "description": "A stored usenet server. The password is never returned; `has_password` says whether one is set.",
+        "required": [
+          "id",
+          "name",
+          "host",
+          "port",
+          "tls",
+          "connections",
+          "priority",
+          "backfill",
+          "enabled",
+          "has_password"
+        ],
+        "properties": {
+          "backfill": {
+            "type": "boolean",
+            "description": "Only asked for articles every other server is missing."
+          },
+          "connections": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lower numbers are tried first."
+          },
+          "tls": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ServerInput": {
+        "type": "object",
+        "description": "A server to add. It is tested first and only saved when the test passes, unless `skip_test`.",
+        "required": [
+          "host",
+          "port",
+          "connections"
+        ],
+        "properties": {
+          "backfill": {
+            "type": "boolean"
+          },
+          "connections": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Shown in timelines; empty means the host."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skip_test": {
+            "type": "boolean",
+            "description": "Save without testing, for a server that can't be reached right now."
+          },
+          "tls": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "ServerTestRequest": {
         "type": "object",
         "description": "A usenet server to try. Nothing is saved.",
@@ -1416,6 +1743,67 @@
             "type": "boolean"
           }
         }
+      },
+      "ServerUpdate": {
+        "type": "object",
+        "description": "New settings for a stored server. Without `password` or `clear_password` the stored password\nis kept. An enabled server is tested with the password it will use before anything is saved.",
+        "required": [
+          "host",
+          "port",
+          "connections"
+        ],
+        "properties": {
+          "backfill": {
+            "type": "boolean"
+          },
+          "clear_password": {
+            "type": "boolean",
+            "description": "Remove the stored password."
+          },
+          "connections": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "host": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new password; leave out to keep the stored one."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skip_test": {
+            "type": "boolean"
+          },
+          "tls": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "TorrentFileDto": {
         "type": "object",

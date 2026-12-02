@@ -154,6 +154,52 @@ export type SeedingLimitsDto = {
 };
 
 /**
+ * A stored usenet server. The password is never returned; `has_password` says whether one is set.
+ */
+export type ServerDto = {
+    /**
+     * Only asked for articles every other server is missing.
+     */
+    backfill: boolean;
+    connections: number;
+    enabled: boolean;
+    has_password: boolean;
+    host: string;
+    id: number;
+    name: string;
+    port: number;
+    /**
+     * Lower numbers are tried first.
+     */
+    priority: number;
+    tls: boolean;
+    username?: string | null;
+};
+
+/**
+ * A server to add. It is tested first and only saved when the test passes, unless `skip_test`.
+ */
+export type ServerInput = {
+    backfill?: boolean;
+    connections: number;
+    enabled?: boolean;
+    host: string;
+    /**
+     * Shown in timelines; empty means the host.
+     */
+    name?: string;
+    password?: string | null;
+    port: number;
+    priority?: number;
+    /**
+     * Save without testing, for a server that can't be reached right now.
+     */
+    skip_test?: boolean;
+    tls?: boolean;
+    username?: string | null;
+};
+
+/**
  * A usenet server to try. Nothing is saved.
  */
 export type ServerTestRequest = {
@@ -181,6 +227,31 @@ export type ServerTestResult = {
      */
     message: string;
     ok: boolean;
+};
+
+/**
+ * New settings for a stored server. Without `password` or `clear_password` the stored password
+ * is kept. An enabled server is tested with the password it will use before anything is saved.
+ */
+export type ServerUpdate = {
+    backfill?: boolean;
+    /**
+     * Remove the stored password.
+     */
+    clear_password?: boolean;
+    connections: number;
+    enabled?: boolean;
+    host: string;
+    name?: string;
+    /**
+     * A new password; leave out to keep the stored one.
+     */
+    password?: string | null;
+    port: number;
+    priority?: number;
+    skip_test?: boolean;
+    tls?: boolean;
+    username?: string | null;
 };
 
 export type TorrentFileDto = {
@@ -688,6 +759,49 @@ export type JobTorrentResponses = {
 
 export type JobTorrentResponse = JobTorrentResponses[keyof JobTorrentResponses];
 
+export type ListServersData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/servers';
+};
+
+export type ListServersErrors = {
+    401: ApiError;
+};
+
+export type ListServersError = ListServersErrors[keyof ListServersErrors];
+
+export type ListServersResponses = {
+    200: Array<ServerDto>;
+};
+
+export type ListServersResponse = ListServersResponses[keyof ListServersResponses];
+
+export type AddServerData = {
+    body: ServerInput;
+    path?: never;
+    query?: never;
+    url: '/api/v1/servers';
+};
+
+export type AddServerErrors = {
+    400: ApiError;
+    401: ApiError;
+    /**
+     * The connection test failed; nothing was saved
+     */
+    422: ServerTestResult;
+};
+
+export type AddServerError = AddServerErrors[keyof AddServerErrors];
+
+export type AddServerResponses = {
+    201: ServerDto;
+};
+
+export type AddServerResponse = AddServerResponses[keyof AddServerResponses];
+
 export type TestServerData = {
     body: ServerTestRequest;
     path?: never;
@@ -707,3 +821,52 @@ export type TestServerResponses = {
 };
 
 export type TestServerResponse = TestServerResponses[keyof TestServerResponses];
+
+export type DeleteServerData = {
+    body?: never;
+    path: {
+        id: number;
+    };
+    query?: never;
+    url: '/api/v1/servers/{id}';
+};
+
+export type DeleteServerErrors = {
+    401: ApiError;
+    404: ApiError;
+};
+
+export type DeleteServerError = DeleteServerErrors[keyof DeleteServerErrors];
+
+export type DeleteServerResponses = {
+    204: void;
+};
+
+export type DeleteServerResponse = DeleteServerResponses[keyof DeleteServerResponses];
+
+export type UpdateServerData = {
+    body: ServerUpdate;
+    path: {
+        id: number;
+    };
+    query?: never;
+    url: '/api/v1/servers/{id}';
+};
+
+export type UpdateServerErrors = {
+    400: ApiError;
+    401: ApiError;
+    404: ApiError;
+    /**
+     * The connection test failed; nothing was changed
+     */
+    422: ServerTestResult;
+};
+
+export type UpdateServerError = UpdateServerErrors[keyof UpdateServerErrors];
+
+export type UpdateServerResponses = {
+    200: ServerDto;
+};
+
+export type UpdateServerResponse = UpdateServerResponses[keyof UpdateServerResponses];
