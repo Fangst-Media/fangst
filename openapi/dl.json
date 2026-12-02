@@ -1232,7 +1232,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Provider id, also the `--enable` value: `sabnzbd`, `qbittorrent`."
+            "description": "Provider id, also the `--enable` value: `adapter-sabnzbd`, `adapter-qbittorrent`."
           },
           "path": {
             "type": "string",

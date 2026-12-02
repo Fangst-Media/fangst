@@ -10,7 +10,7 @@ export type ClientOptions = {
 export type AdapterDto = {
     description: string;
     /**
-     * Provider id, also the `--enable` value: `sabnzbd`, `qbittorrent`.
+     * Provider id, also the `--enable` value: `adapter-sabnzbd`, `adapter-qbittorrent`.
      */
     id: string;
     /**

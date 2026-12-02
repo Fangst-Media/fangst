@@ -16,7 +16,7 @@ pub(crate) struct Listening {
 /// An enabled API adapter. Clients authenticate to it with one of the user's API keys.
 #[derive(Deserialize, Serialize, ToSchema, Debug, Clone, PartialEq, Eq)]
 pub struct AdapterDto {
-    /// Provider id, also the `--enable` value: `sabnzbd`, `qbittorrent`.
+    /// Provider id, also the `--enable` value: `adapter-sabnzbd`, `adapter-qbittorrent`.
     pub id: String,
     pub description: String,
     /// Where the adapter is mounted, such as `/api/v2`.

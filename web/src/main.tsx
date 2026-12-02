@@ -22,8 +22,11 @@ import Calendar from './routes/calendar'
 import CollectionPage from './routes/collection'
 import Dashboard from './routes/dashboard'
 import Downloaders from './routes/downloaders'
+import Categories from './routes/downloads/categories'
+import Connection from './routes/downloads/connection'
 import JobDetail from './routes/downloads/job-detail'
 import Queue from './routes/downloads/queue'
+import Servers from './routes/downloads/servers'
 import Home from './routes/home'
 import Indexers from './routes/indexers'
 import Library from './routes/library'
@@ -377,6 +380,36 @@ const downloadsRoute = createRoute({
   ),
 })
 
+const serversRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/downloads/servers',
+  component: () => (
+    <DownloadsLayout>
+      <Servers />
+    </DownloadsLayout>
+  ),
+})
+
+const categoriesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/downloads/categories',
+  component: () => (
+    <DownloadsLayout>
+      <Categories />
+    </DownloadsLayout>
+  ),
+})
+
+const connectionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/downloads/connection',
+  component: () => (
+    <DownloadsLayout>
+      <Connection />
+    </DownloadsLayout>
+  ),
+})
+
 const jobDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/downloads/$jobId',
@@ -421,7 +454,14 @@ const legacyTree = legacyRoute.addChildren([
   adminSettingsRoute,
 ])
 
-const routeTree = rootRoute.addChildren([legacyTree, downloadsRoute, jobDetailRoute])
+const routeTree = rootRoute.addChildren([
+  legacyTree,
+  downloadsRoute,
+  serversRoute,
+  categoriesRoute,
+  connectionRoute,
+  jobDetailRoute,
+])
 
 const router = createRouter({
   routeTree,
