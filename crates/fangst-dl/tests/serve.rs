@@ -546,3 +546,150 @@ fn a_typo_in_the_settings_file_stops_the_start_and_names_it() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("max_activ"), "{stderr}");
 }
+
+/// The JSON body of a raw response; axum writes it compact, so tests match on its text.
+fn json_body(response: &str) -> &str {
+    response.split_once("\r\n\r\n").map_or("", |(_, body)| body)
+}
+
+fn setup_status(addr: &str) -> String {
+    let (status, response) = http(addr, "/api/v1/setup", None);
+    assert_eq!(status, 200, "{response}");
+    json_body(&response).to_owned()
+}
+
+#[test]
+fn a_fresh_start_needs_setup_until_it_is_completed() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start(dir.path());
+    assert!(setup_status(&daemon.addr).contains(r#""completed":false"#));
+    assert!(setup_status(&daemon.addr).contains(r#""owner_has_password":false"#));
+    let (status, _) = request(&daemon.addr, "POST", "/api/v1/setup/complete", None, "");
+    assert_eq!(status, 401, "completing needs a key");
+    let (status, body) = request(
+        &daemon.addr,
+        "POST",
+        "/api/v1/setup/complete",
+        Some(KEY),
+        "",
+    );
+    assert_eq!(status, 204, "{body}");
+    assert!(setup_status(&daemon.addr).contains(r#""completed":true"#));
+    drop(daemon);
+
+    let again = start(dir.path());
+    assert!(
+        setup_status(&again.addr).contains(r#""completed":true"#),
+        "remembered in fangst.toml"
+    );
+}
+
+#[test]
+fn the_environment_can_declare_setup_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_with_env(
+        dir.path(),
+        LOCAL_TORRENTS,
+        &[("FANGST_SETUP__COMPLETED", "true")],
+    );
+    assert!(setup_status(&daemon.addr).contains(r#""completed":true"#));
+}
+
+#[test]
+fn an_install_from_before_the_settings_file_is_not_set_up_again() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(start(dir.path()));
+    std::fs::remove_file(dir.path().join("fangst.toml")).unwrap();
+    let daemon = start(dir.path());
+    assert!(setup_status(&daemon.addr).contains(r#""completed":true"#));
+}
+
+#[test]
+fn folders_are_checked_for_hardlinks_and_saved_for_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start(dir.path());
+    let (status, body) = request(
+        &daemon.addr,
+        "POST",
+        "/api/v1/settings/folders/check",
+        Some(KEY),
+        r#"{"downloads": "dl", "media": "media"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let check = json_body(&body).to_owned();
+    assert!(
+        check.contains(r#""created":true,"writable":true"#),
+        "{check}"
+    );
+    assert!(check.contains(r#""hardlinks":true"#), "{check}");
+
+    let (status, body) = request(
+        &daemon.addr,
+        "PUT",
+        "/api/v1/settings/folders",
+        Some(KEY),
+        r#"{"downloads": "dl", "media": "media"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let saved = json_body(&body).to_owned();
+    assert!(saved.contains(r#""downloads":"dl""#), "{saved}");
+    assert!(saved.contains(r#""restart_required":true"#), "{saved}");
+    let file = std::fs::read_to_string(dir.path().join("fangst.toml")).unwrap();
+    assert!(file.contains("downloads = \"dl\""), "{file}");
+
+    let (status, body) = request(
+        &daemon.addr,
+        "PUT",
+        "/api/v1/settings/folders",
+        Some(KEY),
+        r#"{"downloads": " "}"#,
+    );
+    assert_eq!(status, 400, "{body}");
+    drop(daemon);
+
+    let again = start(dir.path());
+    let (_, body) = request(
+        &again.addr,
+        "GET",
+        "/api/v1/settings/folders",
+        Some(KEY),
+        "",
+    );
+    let folders = json_body(&body).to_owned();
+    assert!(folders.contains(r#""restart_required":false"#), "{folders}");
+    assert!(folders.contains(r#""media":"media""#), "{folders}");
+}
+
+#[test]
+fn a_folder_set_by_the_environment_cannot_be_changed_in_the_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start_with_env(
+        dir.path(),
+        LOCAL_TORRENTS,
+        &[("FANGST_FOLDERS__DOWNLOADS", "env-downloads")],
+    );
+    let (_, body) = request(
+        &daemon.addr,
+        "GET",
+        "/api/v1/settings/folders",
+        Some(KEY),
+        "",
+    );
+    let folders = json_body(&body).to_owned();
+    assert!(
+        folders.contains(r#""downloads":"env-downloads""#),
+        "{folders}"
+    );
+    assert!(
+        folders.contains(r#""locked":["folders.downloads"]"#),
+        "{folders}"
+    );
+    let (status, body) = request(
+        &daemon.addr,
+        "PUT",
+        "/api/v1/settings/folders",
+        Some(KEY),
+        r#"{"downloads": "other"}"#,
+    );
+    assert_eq!(status, 409, "{body}");
+}

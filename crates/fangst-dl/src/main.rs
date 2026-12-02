@@ -10,6 +10,7 @@ use fangst_usenet::Progress;
 
 mod config;
 mod report;
+mod setup;
 
 #[derive(Parser)]
 #[command(name = "fangst-dl", version, about = "The Fangst download daemon")]
@@ -209,10 +210,7 @@ fn api_key(var: &str) -> anyhow::Result<String> {
 
 async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     let api_key = api_key(&args.api_key_env)?;
-    std::fs::create_dir_all(&args.data_dir)
-        .with_context(|| format!("creating {}", args.data_dir.display()))?;
-    let (_layers, config, wrote_file) =
-        config::load(&args.data_dir, config::flag_layer(&args), true)?;
+    let (layers, config, wrote_file) = load_settings(&args)?;
     let defaults = &config.defaults;
     let mut enabled_ids = config.settings.providers.enabled.clone();
     enabled_ids.extend(args.enabled_providers.iter().cloned());
@@ -286,11 +284,44 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         fangst_dl_api::FetchLimits::default(),
         &registry.adapters,
         Some(listener.local_addr()?.port()),
+        Some(Arc::new(setup::Setup::new(
+            &args.data_dir,
+            layers,
+            config.settings.folders.downloads_path(&args.data_dir),
+        ))),
     );
-    let worker = tokio::spawn({
-        let service = service.clone();
-        async move { service.run().await }
-    });
+    run(listener, app, service, engine).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The data folder, with `fangst.toml` written on first start, and the settings layered over it.
+fn load_settings(
+    args: &ServeArgs,
+) -> anyhow::Result<(
+    fangst_core::config::Layers,
+    fangst_core::config::Config,
+    bool,
+)> {
+    std::fs::create_dir_all(&args.data_dir)
+        .with_context(|| format!("creating {}", args.data_dir.display()))?;
+    let upgrading = args.data_dir.join("downloads.db").exists();
+    let (layers, config, wrote_file) =
+        config::load(&args.data_dir, config::flag_layer(args), true)?;
+    if wrote_file && upgrading {
+        let (layers, config) = config::mark_setup_completed(&args.data_dir, &layers)?;
+        return Ok((layers, config, wrote_file));
+    }
+    Ok((layers, config, wrote_file))
+}
+
+/// Serves the API and runs the queue until Ctrl-C.
+async fn run(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    service: fangst_downloads::Service,
+    engine: Option<fangst_torrent::Engine>,
+) -> anyhow::Result<()> {
+    let worker = tokio::spawn(async move { service.run().await });
     // The client address feeds the login rate limit.
     axum::serve(
         listener,
@@ -304,7 +335,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     if let Some(engine) = engine {
         engine.shutdown().await;
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 fn announce_servers(seeded: Option<&str>, names: &[String]) {

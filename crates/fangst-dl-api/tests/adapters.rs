@@ -109,6 +109,7 @@ async fn harness(adapters: &[Arc<dyn ApiAdapter>], fetch: FetchLimits) -> Harnes
             fetch,
             adapters,
             Some(7740),
+            None,
         ),
         nzb: library.nzb(),
         _dir: dir,

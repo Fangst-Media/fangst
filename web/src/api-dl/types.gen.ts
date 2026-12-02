@@ -113,6 +113,73 @@ export type EventDto = {
     message: string;
 };
 
+export type FolderCheckResult = {
+    downloads: FolderStatus;
+    /**
+     * Why hardlinks don't work, when they don't.
+     */
+    hardlink_problem?: string | null;
+    /**
+     * Whether finished downloads can be hardlinked into the media folder: instant and taking no
+     * extra space. `null` without a usable media folder.
+     */
+    hardlinks?: boolean | null;
+    media?: FolderStatus | null;
+};
+
+export type FolderStatus = {
+    /**
+     * It did not exist and the check created it.
+     */
+    created: boolean;
+    /**
+     * The folder as the daemon sees it, absolute.
+     */
+    path: string;
+    /**
+     * Why the folder can't be used, when it can't.
+     */
+    problem?: string | null;
+    writable: boolean;
+};
+
+export type FoldersDto = {
+    /**
+     * As written in the settings; relative paths are inside the data folder.
+     */
+    downloads: string;
+    /**
+     * `downloads` resolved, as the daemon sees it.
+     */
+    downloads_path: string;
+    /**
+     * Folder settings an environment variable or flag sets, such as `folders.downloads`. They
+     * can't be changed here.
+     */
+    locked: Array<string>;
+    media?: string | null;
+    media_path?: string | null;
+    /**
+     * The saved downloads folder differs from the one the running daemon uses; it applies after
+     * a restart.
+     */
+    restart_required: boolean;
+};
+
+/**
+ * The downloads and media folders as the settings file holds them.
+ */
+export type FoldersInput = {
+    /**
+     * Relative paths are inside the data folder.
+     */
+    downloads: string;
+    /**
+     * The media library; checked for hardlinks with the downloads folder.
+     */
+    media?: string | null;
+};
+
 export type Health = {
     status: string;
     version: string;
@@ -283,6 +350,17 @@ export type ServerUpdate = {
     skip_test?: boolean;
     tls?: boolean;
     username?: string | null;
+};
+
+export type SetupStatus = {
+    /**
+     * False until the setup is finished; the web UI shows it until then.
+     */
+    completed: boolean;
+    /**
+     * Whether the owner chose a password. Without one, only the API key signs in.
+     */
+    owner_has_password: boolean;
 };
 
 export type TorrentFileDto = {
@@ -920,3 +998,105 @@ export type UpdateServerResponses = {
 };
 
 export type UpdateServerResponse = UpdateServerResponses[keyof UpdateServerResponses];
+
+export type FoldersData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/folders';
+};
+
+export type FoldersErrors = {
+    401: ApiError;
+    404: ApiError;
+};
+
+export type FoldersError = FoldersErrors[keyof FoldersErrors];
+
+export type FoldersResponses = {
+    200: FoldersDto;
+};
+
+export type FoldersResponse = FoldersResponses[keyof FoldersResponses];
+
+export type SaveFoldersData = {
+    body: FoldersInput;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/folders';
+};
+
+export type SaveFoldersErrors = {
+    /**
+     * A folder can't be created or written to
+     */
+    400: ApiError;
+    401: ApiError;
+    404: ApiError;
+    /**
+     * An environment variable or flag sets this folder
+     */
+    409: ApiError;
+};
+
+export type SaveFoldersError = SaveFoldersErrors[keyof SaveFoldersErrors];
+
+export type SaveFoldersResponses = {
+    200: FoldersDto;
+};
+
+export type SaveFoldersResponse = SaveFoldersResponses[keyof SaveFoldersResponses];
+
+export type CheckFoldersData = {
+    body: FoldersInput;
+    path?: never;
+    query?: never;
+    url: '/api/v1/settings/folders/check';
+};
+
+export type CheckFoldersErrors = {
+    400: ApiError;
+    401: ApiError;
+    404: ApiError;
+};
+
+export type CheckFoldersError = CheckFoldersErrors[keyof CheckFoldersErrors];
+
+export type CheckFoldersResponses = {
+    200: FolderCheckResult;
+};
+
+export type CheckFoldersResponse = CheckFoldersResponses[keyof CheckFoldersResponses];
+
+export type StatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/setup';
+};
+
+export type StatusResponses = {
+    200: SetupStatus;
+};
+
+export type StatusResponse = StatusResponses[keyof StatusResponses];
+
+export type CompleteData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/setup/complete';
+};
+
+export type CompleteErrors = {
+    401: ApiError;
+    404: ApiError;
+};
+
+export type CompleteError = CompleteErrors[keyof CompleteErrors];
+
+export type CompleteResponses = {
+    204: void;
+};
+
+export type CompleteResponse = CompleteResponses[keyof CompleteResponses];

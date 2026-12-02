@@ -138,6 +138,20 @@ pub(crate) fn load(
     Ok((layers, config, written))
 }
 
+/// A data folder from before the settings file was already set up by hand; the file written for
+/// it says so, so the web UI doesn't start the first-run setup over an existing install.
+pub(crate) fn mark_setup_completed(
+    data_dir: &Path,
+    layers: &Layers,
+) -> anyhow::Result<(Layers, Config)> {
+    let mut file = layers.file.clone();
+    set(&mut file, &["setup", "completed"], true);
+    layered::write_file(&data_dir.join(layered::FILE_NAME), &file)?;
+    let layers = layers.with_file(file);
+    let config = layers.resolve()?;
+    Ok((layers, config))
+}
+
 /// The server `[first_server]` describes, with its password, or `None` without a host.
 pub(crate) fn first_server(
     config: &Config,
