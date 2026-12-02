@@ -810,6 +810,24 @@ async fn complete_and_stop(swarm: &Swarm, db: &Path, root: &Path) -> (i64, PathB
     (id, job.output_path.unwrap())
 }
 
+/// Windows refuses to move a folder while a file in it is still open, and the stopped engine
+/// closes its handles shortly after shutdown returns.
+async fn rename_when_closed(from: &std::path::Path, to: &std::path::Path) {
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            match std::fs::rename(from, to) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(e) => panic!("rename failed: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("the engine closed the files");
+}
+
 /// Waits until the service has handled `id` at start, which it announces as a change.
 async fn wait_changed(changes: &mut tokio::sync::broadcast::Receiver<Change>, id: i64) {
     tokio::time::timeout(TIMEOUT, async {
@@ -830,7 +848,7 @@ async fn reseeding_waits_for_a_missing_job_folder() {
 
     // The volume with the downloads is not mounted when the daemon starts.
     let away = dir.path().join("unmounted");
-    std::fs::rename(&folder, &away).unwrap();
+    rename_when_closed(&folder, &away).await;
     let store = Store::open(&db).await.unwrap();
     let second = service(store.clone(), &root, Engine::start(config()).await.unwrap())
         .with_seeding(no_limits());
@@ -849,7 +867,7 @@ async fn reseeding_waits_for_a_missing_job_folder() {
     assert!(!folder.exists(), "nothing was created in its place");
 
     // Mounted again, the next start seeds.
-    std::fs::rename(&away, &folder).unwrap();
+    rename_when_closed(&away, &folder).await;
     let store = Store::open(&db).await.unwrap();
     let third = service(store.clone(), &root, Engine::start(config()).await.unwrap())
         .with_seeding(no_limits());
