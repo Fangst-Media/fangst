@@ -33,3 +33,9 @@ delete_archives = true
 [safety]
 # File types that fail a job, inside an archive or lying in the job folder. No dot, any case.
 blocked_extensions = ["exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"]
+
+[report]
+# Jobs, newest first, whose timelines `fangst-dl report` puts in the zip.
+recent_jobs = 50
+# Bytes kept from the end of each log file given to `fangst-dl report` (10 MiB).
+max_log_bytes = 10485760

@@ -30,6 +30,7 @@ fangst-providers = { version = "0.1.0", path = "../fangst-providers" }
 fangst-torrent = { version = "0.1.0", path = "../fangst-torrent" }
 fangst-usenet = { version = "0.1.0", path = "../fangst-usenet" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 fangst-bench = { path = "../../tools/fangst-bench" }

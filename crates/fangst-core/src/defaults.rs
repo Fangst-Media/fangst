@@ -14,6 +14,7 @@ pub struct Defaults {
     pub torrent: Torrent,
     pub extract: Extract,
     pub safety: Safety,
+    pub report: Report,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -90,6 +91,15 @@ pub struct Safety {
     pub blocked_extensions: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    /// Newest jobs whose timelines go in the zip.
+    pub recent_jobs: usize,
+    /// Kept from the end of each log file.
+    pub max_log_bytes: u64,
+}
+
 #[derive(Debug)]
 pub struct Error(toml::de::Error);
 
@@ -127,7 +137,8 @@ mod tests {
     const REST: &str = "[progress]\npublish_interval_ms = 1\nrate_window_secs = 1\npersist_interval_secs = 1\n\
         [torrent]\nmax_active = 1\nlisten_port = 1\n\
         [extract]\ndelete_archives = true\n\
-        [safety]\nblocked_extensions = [\"exe\"]\n";
+        [safety]\nblocked_extensions = [\"exe\"]\n\
+        [report]\nrecent_jobs = 1\nmax_log_bytes = 1\n";
 
     #[test]
     fn builtin_defaults_parse() {
@@ -147,6 +158,8 @@ mod tests {
                 "exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"
             ]
         );
+        assert_eq!(defaults.report.recent_jobs, 50);
+        assert_eq!(defaults.report.max_log_bytes, 10 * 1024 * 1024);
     }
 
     #[test]

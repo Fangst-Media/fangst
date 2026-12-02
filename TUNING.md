@@ -95,3 +95,21 @@ File types the `postproc-safety` post-processor refuses. A job fails, naming the
 - Default: `["exe", "lnk", "scr", "bat", "cmd", "com", "pif", "vbs", "js", "msi", "ps1"]`
 - Range: any list, including an empty one
 - Add types you never expect in media downloads, such as `jar` or `hta`. Removing one lets that type through the check.
+
+## `[report]`
+
+### `recent_jobs`
+
+How many jobs, newest first, `fangst-dl report` writes to the zip with their timelines. Older jobs are left out.
+
+- Default: `50`
+- Range: 0 or more
+- Raise it when the problem you are reporting started further back than the last 50 jobs.
+
+### `max_log_bytes`
+
+How much of each log file passed to `fangst-dl report --log` goes in the zip, counted from the end of the file, so the newest lines are kept.
+
+- Default: `10485760` (10 MiB)
+- Range: 0 or more
+- Raise it when the lines that show the problem are further back in a busy log.
