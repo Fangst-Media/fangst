@@ -347,6 +347,10 @@ fn every_route_is_in_the_openapi_document() {
         ("/api/v1/jobs/{id}/category", &["put"]),
         ("/api/v1/categories", &["get"]),
         ("/api/v1/categories/{name}", &["put"]),
+        (
+            "/api/v1/categories/{name}/seeding",
+            &["get", "put", "delete"],
+        ),
         ("/api/v1/events", &["get"]),
         ("/api/v1/servers/test", &["post"]),
         ("/api/v1/auth/login", &["post"]),
@@ -363,7 +367,7 @@ fn every_route_is_in_the_openapi_document() {
     }
     assert_eq!(
         paths.len(),
-        16,
+        17,
         "a route exists in the document but not in this test"
     );
     assert!(doc["components"]["securitySchemes"]["api_key"].is_object());

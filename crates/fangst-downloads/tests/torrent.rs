@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fangst_bench::tracker::Tracker;
-use fangst_downloads::{Error, Event, Kind, Runner, Service, Status, Store, TorrentSource};
-use fangst_torrent::{Config, Download, Engine};
+use fangst_downloads::{Change, Error, Event, Kind, Runner, Service, Status, Store, TorrentSource};
+use fangst_torrent::{Config, Download, Engine, SeedLimits};
 
 const TIMEOUT: Duration = Duration::from_mins(1);
 const PIECE: u32 = 64 * 1024;
@@ -508,5 +508,450 @@ async fn no_more_torrents_run_than_the_limit() {
     service.pause(ids[0]).await.unwrap();
     wait_for(&store, ids[2], Status::Downloading).await;
     assert_eq!(store.get(ids[1]).await.unwrap().status, Status::Downloading);
+    worker.abort();
+}
+
+/// Waits until the job's seeding has ended and returns why, from its timeline.
+async fn seeding_stopped(store: &Store, id: i64) -> String {
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let Some(e) = event(&store.timeline(id).await.unwrap(), "seeding") {
+                return e.message.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("seeding stopped in time")
+}
+
+/// Waits until a finished torrent job is in the engine, seeding.
+async fn wait_seeding(service: &Service, id: i64) {
+    tokio::time::timeout(TIMEOUT, async {
+        while !service.torrent_status(id).await.unwrap().unwrap().seeding {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the finished torrent seeds");
+}
+
+fn no_limits() -> SeedLimits {
+    SeedLimits::default()
+}
+
+fn ratio(limit: f64) -> SeedLimits {
+    SeedLimits {
+        ratio: Some(limit),
+        time: None,
+    }
+}
+
+#[tokio::test]
+async fn seeding_limits_are_set_per_category() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
+    let defaults = SeedLimits {
+        ratio: Some(1.0),
+        time: Some(Duration::from_hours(1)),
+    };
+    let service = service(store.clone(), &dir.path().join("downloads"), {
+        Engine::start(config()).await.unwrap()
+    })
+    .with_seeding(defaults);
+
+    assert!(
+        matches!(
+            service.category_seeding("tv").await,
+            Err(Error::CategoryNotFound(name)) if name == "tv"
+        ),
+        "a category nobody created or uses is unknown"
+    );
+    assert!(matches!(
+        service.set_category_seeding("tv", None).await,
+        Err(Error::CategoryNotFound(_))
+    ));
+    service.create_category("tv").await.unwrap();
+    let tv = service.category_seeding(" tv ").await.unwrap();
+    assert_eq!(tv.name, "tv", "the stored name, trimmed");
+    assert!(!tv.custom);
+    assert_eq!(tv.limits, defaults);
+
+    let own = SeedLimits {
+        ratio: Some(2.5),
+        time: None,
+    };
+    let movies = service
+        .set_category_seeding("movies", Some(own))
+        .await
+        .unwrap();
+    assert!(movies.custom);
+    assert_eq!(
+        store.categories().await.unwrap(),
+        ["movies", "tv"],
+        "setting limits creates the category"
+    );
+    let tv = service.set_category_seeding("tv", Some(own)).await.unwrap();
+    assert!(tv.custom);
+    assert_eq!(tv.limits, own);
+    assert_eq!(store.category_seeding("tv").await.unwrap(), Some(own));
+
+    let tv = service.set_category_seeding("tv", None).await.unwrap();
+    assert!(!tv.custom);
+    assert_eq!(tv.limits, defaults);
+    assert_eq!(store.categories().await.unwrap(), ["movies", "tv"]);
+
+    for bad in [-1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            matches!(
+                service.set_category_seeding("tv", Some(ratio(bad))).await,
+                Err(Error::Invalid(_))
+            ),
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        service.category_seeding("a\nb").await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_stops_at_the_category_ratio_limit() {
+    let swarm = Swarm::new().await;
+    let (seeder, seed) = swarm.seeder(Pieces::All).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
+    let engine = Engine::start(config()).await.unwrap();
+    // The defaults never stop seeding; only the category's ratio can.
+    let service =
+        service(store.clone(), &dir.path().join("downloads"), engine).with_seeding(no_limits());
+    service
+        .set_category_seeding("tv", Some(ratio(0.5)))
+        .await
+        .unwrap();
+    let worker = tokio::spawn({
+        let service = service.clone();
+        async move { service.run().await }
+    });
+    let id = service
+        .add_torrent(
+            "Some.Release",
+            Some("tv"),
+            0,
+            TorrentSource::File(&swarm.torrent),
+        )
+        .await
+        .unwrap();
+    let job = wait_for(&store, id, Status::Completed).await;
+    wait_seeding(&service, id).await;
+
+    // With the first seeder gone, a new peer can only get pieces from the finished job.
+    seed.stop().await;
+    seeder.shutdown().await;
+    let leecher = Engine::start(config()).await.unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let _download = leecher
+        .start_torrent(&swarm.torrent, out.path())
+        .await
+        .unwrap();
+
+    let why = seeding_stopped(&store, id).await;
+    assert!(
+        why.starts_with("seeding stopped: ratio ") && why.ends_with("reached the limit of 0.50"),
+        "{why}"
+    );
+    assert!(store.seeding_done(id).await.unwrap());
+    assert!(store.seeded(id).await.unwrap().uploaded_bytes >= TOTAL / 2);
+    let status = service.torrent_status(id).await.unwrap().unwrap();
+    assert!(!status.seeding);
+    assert_eq!(store.get(id).await.unwrap().status, Status::Completed);
+    assert_same_files(&swarm.source, job.output_path.as_ref().unwrap());
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_stops_at_the_time_limit_and_resumes_after_a_restart() {
+    let swarm = Swarm::new().await;
+    let _seeder = swarm.seeder(Pieces::All).await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("downloads.db");
+    let root = dir.path().join("downloads");
+
+    // The first run seeds without limits and stops while still seeding.
+    let store = Store::open(&db).await.unwrap();
+    let first_engine = Engine::start(config()).await.unwrap();
+    let first = service(store.clone(), &root, first_engine.clone()).with_seeding(no_limits());
+    let worker = tokio::spawn({
+        let first = first.clone();
+        async move { first.run().await }
+    });
+    let id = first
+        .add_torrent("Some.Release", None, 0, TorrentSource::File(&swarm.torrent))
+        .await
+        .unwrap();
+    let job = wait_for(&store, id, Status::Completed).await;
+    wait_seeding(&first, id).await;
+    worker.abort();
+    first_engine.shutdown().await;
+    drop(first);
+    assert!(!store.seeding_done(id).await.unwrap());
+
+    // Nobody downloads from the second run, so only the time limit ends seeding.
+    let store = Store::open(&db).await.unwrap();
+    let second = service(store.clone(), &root, Engine::start(config()).await.unwrap())
+        .with_seeding(SeedLimits {
+            ratio: Some(1.0),
+            time: Some(Duration::from_secs(1)),
+        });
+    let worker = tokio::spawn({
+        let second = second.clone();
+        async move { second.run().await }
+    });
+    let why = seeding_stopped(&store, id).await;
+    assert!(why.starts_with("seeding stopped: seeded for "), "{why}");
+    assert!(why.ends_with("the limit is 1 second"), "{why}");
+    assert!(store.seeding_done(id).await.unwrap());
+    assert!(store.seeded(id).await.unwrap().time >= Duration::from_secs(1));
+    assert_same_files(&swarm.source, job.output_path.as_ref().unwrap());
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn seeding_after_a_restart_never_downloads_moved_files_again() {
+    let swarm = Swarm::new().await;
+    let _seeder = swarm.seeder(Pieces::All).await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("downloads.db");
+    let root = dir.path().join("downloads");
+
+    let store = Store::open(&db).await.unwrap();
+    let first_engine = Engine::start(config()).await.unwrap();
+    let first = service(store.clone(), &root, first_engine.clone()).with_seeding(no_limits());
+    let worker = tokio::spawn({
+        let first = first.clone();
+        async move { first.run().await }
+    });
+    let id = first
+        .add_torrent("Some.Release", None, 0, TorrentSource::File(&swarm.torrent))
+        .await
+        .unwrap();
+    let job = wait_for(&store, id, Status::Completed).await;
+    wait_seeding(&first, id).await;
+    worker.abort();
+    first_engine.shutdown().await;
+    drop(first);
+
+    // A media manager moved a file away while the daemon was down.
+    let folder = job.output_path.unwrap();
+    std::fs::remove_file(folder.join("b.bin")).unwrap();
+    let store = Store::open(&db).await.unwrap();
+    let second = service(store.clone(), &root, Engine::start(config()).await.unwrap())
+        .with_seeding(no_limits());
+    let worker = tokio::spawn({
+        let second = second.clone();
+        async move { second.run().await }
+    });
+    let why = seeding_stopped(&store, id).await;
+    assert!(why.contains("the files were moved or changed"), "{why}");
+    assert!(store.seeding_done(id).await.unwrap());
+    assert!(!folder.join("b.bin").exists());
+    assert!(!second.torrent_status(id).await.unwrap().unwrap().seeding);
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_seeding_job_stops_seeding() {
+    let swarm = Swarm::new().await;
+    let _seeder = swarm.seeder(Pieces::All).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
+    let engine = Engine::start(config()).await.unwrap();
+    let service = service(store.clone(), &dir.path().join("downloads"), engine.clone())
+        .with_seeding(no_limits());
+    let worker = tokio::spawn({
+        let service = service.clone();
+        async move { service.run().await }
+    });
+    let id = service
+        .add_torrent("Some.Release", None, 0, TorrentSource::File(&swarm.torrent))
+        .await
+        .unwrap();
+    let job = wait_for(&store, id, Status::Completed).await;
+    wait_seeding(&service, id).await;
+    service.delete(id, true).await.unwrap();
+    assert!(!job.output_path.unwrap().exists());
+    // The engine no longer holds the torrent, so the same torrent can run again.
+    let again = service
+        .add_torrent("Some.Release", None, 0, TorrentSource::File(&swarm.torrent))
+        .await
+        .unwrap();
+    wait_for(&store, again, Status::Completed).await;
+    worker.abort();
+}
+
+/// Runs a service until `id` completes and seeds, then stops it as a process stop would.
+async fn complete_and_stop(swarm: &Swarm, db: &Path, root: &Path) -> (i64, PathBuf) {
+    let store = Store::open(db).await.unwrap();
+    let engine = Engine::start(config()).await.unwrap();
+    let first = service(store.clone(), root, engine.clone()).with_seeding(no_limits());
+    let worker = tokio::spawn({
+        let first = first.clone();
+        async move { first.run().await }
+    });
+    let id = first
+        .add_torrent("Some.Release", None, 0, TorrentSource::File(&swarm.torrent))
+        .await
+        .unwrap();
+    let job = wait_for(&store, id, Status::Completed).await;
+    wait_seeding(&first, id).await;
+    worker.abort();
+    engine.shutdown().await;
+    (id, job.output_path.unwrap())
+}
+
+/// Moves the files one by one: Windows refuses to rename a folder while the stopped engine still
+/// holds a file inside it open, but it does let the open files themselves move.
+fn move_folder(from: &Path, to: &Path) {
+    std::fs::create_dir(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::rename(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+    std::fs::remove_dir(from).unwrap();
+}
+
+/// Waits until the service has handled `id` at start, which it announces as a change.
+async fn wait_changed(changes: &mut tokio::sync::broadcast::Receiver<Change>, id: i64) {
+    tokio::time::timeout(TIMEOUT, async {
+        while changes.recv().await.unwrap() != Change::Updated(id) {}
+    })
+    .await
+    .expect("the job was handled at start");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reseeding_waits_for_a_missing_job_folder() {
+    let swarm = Swarm::new().await;
+    let _seeder = swarm.seeder(Pieces::All).await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("downloads.db");
+    let root = dir.path().join("downloads");
+    let (id, folder) = complete_and_stop(&swarm, &db, &root).await;
+
+    // The volume with the downloads is not mounted when the daemon starts.
+    let away = dir.path().join("unmounted");
+    move_folder(&folder, &away);
+    let store = Store::open(&db).await.unwrap();
+    let second = service(store.clone(), &root, Engine::start(config()).await.unwrap())
+        .with_seeding(no_limits());
+    let mut changes = second.subscribe();
+    let worker = tokio::spawn({
+        let second = second.clone();
+        async move { second.run().await }
+    });
+    wait_changed(&mut changes, id).await;
+    worker.abort();
+    assert!(
+        !store.seeding_done(id).await.unwrap(),
+        "tried again next start"
+    );
+    assert!(event(&store.timeline(id).await.unwrap(), "seeding").is_none());
+    assert!(!folder.exists(), "nothing was created in its place");
+
+    // Mounted again, the next start seeds.
+    move_folder(&away, &folder);
+    let store = Store::open(&db).await.unwrap();
+    let third = service(store.clone(), &root, Engine::start(config()).await.unwrap())
+        .with_seeding(no_limits());
+    let worker = tokio::spawn({
+        let third = third.clone();
+        async move { third.run().await }
+    });
+    wait_seeding(&third, id).await;
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_deleted_while_seeding_resumes_never_stops_the_queue() {
+    let swarm = Swarm::new().await;
+    let _seeder = swarm.seeder(Pieces::All).await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("downloads.db");
+    let root = dir.path().join("downloads");
+    let (id, _) = complete_and_stop(&swarm, &db, &root).await;
+
+    let store = Store::open(&db).await.unwrap();
+    let second = service(store.clone(), &root, Engine::start(config()).await.unwrap())
+        .with_seeding(no_limits());
+    let worker = tokio::spawn({
+        let second = second.clone();
+        async move { second.run().await }
+    });
+    // Deleted while the start-up check of its files may still be running.
+    second.delete(id, true).await.unwrap();
+    let again = second
+        .add_torrent("Some.Release", None, 0, TorrentSource::File(&swarm.torrent))
+        .await
+        .unwrap();
+    wait_for(&store, again, Status::Completed).await;
+    assert!(!worker.is_finished(), "the queue still runs");
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_while_downloading_are_kept_when_the_job_pauses() {
+    let swarm = Swarm::new().await;
+    // The job can only get a.bin's pieces, so it is still downloading when it uploads them.
+    let (first_seeder, first_seed) = swarm.seeder(Pieces::OnlyA).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("downloads.db")).await.unwrap();
+    let service = service(
+        store.clone(),
+        &dir.path().join("downloads"),
+        Engine::start(config()).await.unwrap(),
+    );
+    let worker = tokio::spawn({
+        let service = service.clone();
+        async move { service.run().await }
+    });
+    let id = service
+        .add_torrent("Some.Release", None, 0, TorrentSource::File(&swarm.torrent))
+        .await
+        .unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        while store.get(id).await.unwrap().downloaded_bytes < i64::try_from(swarm.a.len()).unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the job got a.bin's pieces");
+    first_seed.stop().await;
+    first_seeder.shutdown().await;
+
+    // With the seeder gone, a new peer can only get pieces from the downloading job.
+    let leecher = Engine::start(config()).await.unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let download = leecher
+        .start_torrent(&swarm.torrent, out.path())
+        .await
+        .unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        while download.have_bytes() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the leecher got a piece from the job");
+
+    service.pause(id).await.unwrap();
+    let uploaded = store.seeded(id).await.unwrap().uploaded_bytes;
+    assert!(uploaded >= u64::from(PIECE), "{uploaded}");
+    let status = service.torrent_status(id).await.unwrap().unwrap();
+    assert_eq!(
+        status.uploaded_bytes, uploaded,
+        "without a live view the stored count shows"
+    );
     worker.abort();
 }

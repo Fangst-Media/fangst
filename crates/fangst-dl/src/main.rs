@@ -302,7 +302,11 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
             disk_check_interval: defaults.disk.check_interval(),
         })
         .with_progress(defaults.progress.clone())
-        .with_torrent_limit(args.torrent.max_active(&defaults.torrent));
+        .with_torrent_limit(args.torrent.max_active(&defaults.torrent))
+        .with_seeding(fangst_torrent::SeedLimits {
+            ratio: defaults.torrent.seed_ratio,
+            time: defaults.torrent.seed_time(),
+        });
     if !has_server {
         service = service.without_usenet();
     }

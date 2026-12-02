@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 /// Every section of `defaults.toml`. A section unknown here is ignored so a crate can add its own
 /// section before it reads it through this type.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Defaults {
     pub notify: Notify,
     pub disk: Disk,
@@ -69,13 +69,27 @@ impl Progress {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Torrent {
     /// Torrent jobs downloading at once; the rest wait in the queue.
     pub max_active: usize,
     /// TCP port peers connect to.
     pub listen_port: u16,
+    /// Bytes uploaded divided by the torrent's size at which a finished torrent stops seeding.
+    /// Left out, there is no ratio limit; TOML has no null.
+    #[serde(default)]
+    pub seed_ratio: Option<f64>,
+    /// Seconds a finished torrent seeds at most. Left out, there is no time limit.
+    #[serde(default)]
+    pub seed_time_secs: Option<u64>,
+}
+
+impl Torrent {
+    #[must_use]
+    pub fn seed_time(&self) -> Option<Duration> {
+        self.seed_time_secs.map(Duration::from_secs)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -101,11 +115,18 @@ pub struct Report {
 }
 
 #[derive(Debug)]
-pub struct Error(toml::de::Error);
+pub enum Error {
+    Toml(toml::de::Error),
+    /// A value that parses but is out of its range.
+    Range(&'static str),
+}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "invalid defaults: {}", self.0)
+        match self {
+            Self::Toml(e) => write!(f, "invalid defaults: {e}"),
+            Self::Range(what) => write!(f, "invalid defaults: {what}"),
+        }
     }
 }
 
@@ -115,9 +136,17 @@ impl Defaults {
     /// Parses a defaults file. Config files (#31) will layer on top of the built-in one.
     ///
     /// # Errors
-    /// When the text is not valid TOML or a value is missing or of the wrong type.
+    /// When the text is not valid TOML, or a value is missing, of the wrong type or out of range.
     pub fn parse(text: &str) -> Result<Self, Error> {
-        toml::from_str(text).map_err(Error)
+        let defaults: Self = toml::from_str(text).map_err(Error::Toml)?;
+        if let Some(ratio) = defaults.torrent.seed_ratio
+            && !(ratio.is_finite() && ratio >= 0.0)
+        {
+            return Err(Error::Range(
+                "torrent.seed_ratio must be a number of 0 or more",
+            ));
+        }
+        Ok(defaults)
     }
 
     /// The defaults compiled into the binary.
@@ -131,6 +160,8 @@ impl Defaults {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::Defaults;
 
     /// Every section after `[disk]`, which the tests below don't vary.
@@ -151,6 +182,11 @@ mod tests {
         assert_eq!(defaults.progress.persist_interval_secs, 10);
         assert_eq!(defaults.torrent.max_active, 5);
         assert_eq!(defaults.torrent.listen_port, 6881);
+        assert_eq!(defaults.torrent.seed_ratio, Some(1.0));
+        assert_eq!(
+            defaults.torrent.seed_time(),
+            Some(Duration::from_hours(7 * 24))
+        );
         assert!(defaults.extract.delete_archives);
         assert_eq!(
             defaults.safety.blocked_extensions,
@@ -175,6 +211,31 @@ mod tests {
             "[notify]\ntimeout_sec = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{REST}"
         );
         assert!(Defaults::parse(&text).is_err());
+    }
+
+    #[test]
+    fn seeding_limits_left_out_mean_no_limit() {
+        let text = format!(
+            "[notify]\ntimeout_secs = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{REST}"
+        );
+        let torrent = Defaults::parse(&text).unwrap().torrent;
+        assert_eq!(torrent.seed_ratio, None);
+        assert_eq!(torrent.seed_time(), None);
+    }
+
+    #[test]
+    fn seed_ratio_must_be_a_number_of_zero_or_more() {
+        for bad in ["-1.0", "nan", "inf"] {
+            let rest = REST.replace(
+                "listen_port = 1\n",
+                &format!("listen_port = 1\nseed_ratio = {bad}\n"),
+            );
+            let text = format!(
+                "[notify]\ntimeout_secs = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{rest}"
+            );
+            let err = Defaults::parse(&text).unwrap_err();
+            assert!(err.to_string().contains("seed_ratio"), "{bad}: {err}");
+        }
     }
 
     #[test]
