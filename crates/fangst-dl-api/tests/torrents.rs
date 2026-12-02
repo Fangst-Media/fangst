@@ -67,6 +67,7 @@ async fn harness() -> Harness {
             AuthSettings::default(),
             FetchLimits::default(),
             &[],
+            None,
         ),
         torrent,
         _dir: dir,

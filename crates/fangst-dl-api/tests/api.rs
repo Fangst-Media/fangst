@@ -137,6 +137,7 @@ async fn everything_else_needs_the_right_key() {
         ("POST", "/api/v1/servers"),
         ("PUT", "/api/v1/servers/1"),
         ("DELETE", "/api/v1/servers/1"),
+        ("GET", "/api/v1/connection"),
     ] {
         for key in [None, Some("wrong"), Some("test-key-12")] {
             let (status, _) = call(&h, method, uri, key, Body::empty()).await;
@@ -359,6 +360,7 @@ fn every_route_is_in_the_openapi_document() {
         ("/api/v1/servers/test", &["post"]),
         ("/api/v1/servers", &["get", "post"]),
         ("/api/v1/servers/{id}", &["put", "delete"]),
+        ("/api/v1/connection", &["get"]),
         ("/api/v1/auth/login", &["post"]),
         ("/api/v1/auth/logout", &["post"]),
         ("/api/v1/auth/me", &["get"]),
@@ -373,7 +375,7 @@ fn every_route_is_in_the_openapi_document() {
     }
     assert_eq!(
         paths.len(),
-        19,
+        20,
         "a route exists in the document but not in this test"
     );
     assert!(doc["components"]["securitySchemes"]["api_key"].is_object());

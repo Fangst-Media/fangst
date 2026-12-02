@@ -5,6 +5,21 @@ export type ClientOptions = {
 };
 
 /**
+ * An enabled API adapter. Clients authenticate to it with one of the user's API keys.
+ */
+export type AdapterDto = {
+    description: string;
+    /**
+     * Provider id, also the `--enable` value: `sabnzbd`, `qbittorrent`.
+     */
+    id: string;
+    /**
+     * Where the adapter is mounted, such as `/api/v2`.
+     */
+    path: string;
+};
+
+/**
  * The JSON forms of `POST /api/v1/jobs`: exactly one of `url` or `magnet`.
  */
 export type AddJobLink = AddJobUrl | AddJobMagnet;
@@ -71,6 +86,22 @@ export type ChangeDto = {
     id: number;
     rate_bytes_per_sec: number;
     type: 'progress';
+};
+
+export type ConnectionDto = {
+    /**
+     * Only the enabled adapters; the others have no routes.
+     */
+    adapters: Array<AdapterDto>;
+    /**
+     * Categories a client can pick from.
+     */
+    categories: Array<string>;
+    /**
+     * The port the daemon's API listens on. The host is whatever name or address reaches this
+     * machine from the client, which the daemon can't know.
+     */
+    port?: number | null;
 };
 
 export type EventDto = {
@@ -503,6 +534,25 @@ export type SetCategorySeedingResponses = {
 };
 
 export type SetCategorySeedingResponse = SetCategorySeedingResponses[keyof SetCategorySeedingResponses];
+
+export type ConnectionData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/connection';
+};
+
+export type ConnectionErrors = {
+    401: ApiError;
+};
+
+export type ConnectionError = ConnectionErrors[keyof ConnectionErrors];
+
+export type ConnectionResponses = {
+    200: ConnectionDto;
+};
+
+export type ConnectionResponse = ConnectionResponses[keyof ConnectionResponses];
 
 export type EventsData = {
     body?: never;

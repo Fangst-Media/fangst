@@ -389,6 +389,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         settings,
         fangst_dl_api::FetchLimits::default(),
         &registry.adapters,
+        Some(listener.local_addr()?.port()),
     );
     let worker = tokio::spawn({
         let service = service.clone();

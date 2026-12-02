@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 mod adapters;
 mod auth;
+mod connection;
 mod fetch;
 mod limit;
 mod proxy;
 mod servers;
 
 pub use auth::{AuthSettings, LoginRequest, PasswordChange, UserDto};
+pub use connection::{AdapterDto, ConnectionDto};
 pub use fetch::FetchLimits;
 pub use ipnet::IpNet;
 pub use limit::LoginLimits;
@@ -43,13 +45,14 @@ struct ApiState {
     settings: Arc<AuthSettings>,
     limiter: Arc<limit::Limiter>,
     jobs: adapters::ServiceJobs,
+    connection: Arc<connection::Listening>,
 }
 
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Fangst download daemon", description = "Native API of fangst-dl."),
-    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, servers::test_server, servers::list_servers, servers::add_server, servers::update_server, servers::delete_server),
-    components(schemas(Health, JobDto, EventDto, ApiError, ChangeDto, JobStatus, JobKind, TorrentStatusDto, TorrentFileDto, CategoryChange, SeedingLimitsDto, CategorySeedingDto, AddJobLink, AddJobUrl, AddJobMagnet, ServerTestRequest, ServerTestResult, ServerDto, ServerInput, ServerUpdate, UserDto, LoginRequest, PasswordChange)),
+    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, servers::test_server, servers::list_servers, servers::add_server, servers::update_server, servers::delete_server, connection::connection),
+    components(schemas(Health, JobDto, EventDto, ApiError, ChangeDto, JobStatus, JobKind, TorrentStatusDto, TorrentFileDto, CategoryChange, SeedingLimitsDto, CategorySeedingDto, AddJobLink, AddJobUrl, AddJobMagnet, ServerTestRequest, ServerTestResult, ServerDto, ServerInput, ServerUpdate, ConnectionDto, AdapterDto, UserDto, LoginRequest, PasswordChange)),
     modifiers(&ApiKeyScheme),
     security(("api_key" = []), ("session" = []))
 )]
@@ -93,19 +96,32 @@ pub fn openapi_json() -> String {
 /// Serve it with `into_make_service_with_connect_info::<SocketAddr>()`; without the client address
 /// every caller shares one login rate limit.
 pub fn router(service: Service, auth: Auth, settings: AuthSettings) -> Router {
-    router_with_adapters(service, auth, settings, FetchLimits::default(), &[])
+    router_with_adapters(service, auth, settings, FetchLimits::default(), &[], None)
 }
 
 /// [`router`] plus each enabled API adapter at its mount path. Adapter requests authenticate
-/// with the adapter's own credential, checked against the same user API keys.
+/// with the adapter's own credential, checked against the same user API keys. `listen_port` is
+/// shown on the connection details for clients such as Sonarr.
 pub fn router_with_adapters(
     service: Service,
     auth: Auth,
     settings: AuthSettings,
     fetch: FetchLimits,
     adapters: &[Arc<dyn fangst_providers::ApiAdapter>],
+    listen_port: Option<u16>,
 ) -> Router {
     let state = ApiState {
+        connection: Arc::new(connection::Listening {
+            port: listen_port,
+            adapters: adapters
+                .iter()
+                .map(|adapter| connection::AdapterDto {
+                    id: adapter.info().id,
+                    description: adapter.info().description,
+                    path: adapter.mount_path(),
+                })
+                .collect(),
+        }),
         jobs: adapters::ServiceJobs {
             service: service.clone(),
             fetcher: fetch::Fetcher::new(fetch),
@@ -138,6 +154,7 @@ pub fn router_with_adapters(
         )
         .route("/api/v1/events", get(events))
         .route("/api/v1/servers/test", post(servers::test_server))
+        .route("/api/v1/connection", get(connection::connection))
         .route(
             "/api/v1/servers",
             get(servers::list_servers).post(servers::add_server),

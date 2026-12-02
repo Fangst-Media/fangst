@@ -2,7 +2,7 @@
 
 import type { Client, Options as Options2, TDataShape } from './client';
 import { client } from './client.gen';
-import type { AddJobData, AddJobErrors, AddJobResponses, AddServerData, AddServerErrors, AddServerResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, DeleteServerData, DeleteServerErrors, DeleteServerResponses, EventsData, EventsErrors, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, ListServersData, ListServersErrors, ListServersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, TestServerData, TestServerErrors, TestServerResponses, UpdateServerData, UpdateServerErrors, UpdateServerResponses } from './types.gen';
+import type { AddJobData, AddJobErrors, AddJobResponses, AddServerData, AddServerErrors, AddServerResponses, ChangePasswordData, ChangePasswordErrors, ChangePasswordResponses, ConnectionData, ConnectionErrors, ConnectionResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, DeleteJobData, DeleteJobErrors, DeleteJobResponses, DeleteServerData, DeleteServerErrors, DeleteServerResponses, EventsData, EventsErrors, GetCategorySeedingData, GetCategorySeedingErrors, GetCategorySeedingResponses, GetJobData, GetJobErrors, GetJobResponses, HealthData, HealthResponses, JobTimelineData, JobTimelineErrors, JobTimelineResponses, JobTorrentData, JobTorrentErrors, JobTorrentResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListJobsData, ListJobsErrors, ListJobsResponses, ListServersData, ListServersErrors, ListServersResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, MeData, MeErrors, MeResponses, PauseJobData, PauseJobErrors, PauseJobResponses, ResetCategorySeedingData, ResetCategorySeedingErrors, ResetCategorySeedingResponses, ResumeJobData, ResumeJobErrors, ResumeJobResponses, SetCategorySeedingData, SetCategorySeedingErrors, SetCategorySeedingResponses, SetJobCategoryData, SetJobCategoryErrors, SetJobCategoryResponses, TestServerData, TestServerErrors, TestServerResponses, UpdateServerData, UpdateServerErrors, UpdateServerResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -129,6 +129,19 @@ export const setCategorySeeding = <ThrowOnError extends boolean = false>(options
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * Port, enabled adapters and categories, for setting up a download client. API keys are never included.
+ */
+export const connection = <ThrowOnError extends boolean = false>(options?: Options<ConnectionData, ThrowOnError>) => (options?.client ?? client).get<ConnectionResponses, ConnectionErrors, ThrowOnError>({
+    security: [{ name: 'X-Api-Key', type: 'apiKey' }, {
+            in: 'cookie',
+            name: 'fangst_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/connection',
+    ...options
 });
 
 /**

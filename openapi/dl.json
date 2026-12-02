@@ -424,6 +424,35 @@
         }
       }
     },
+    "/api/v1/connection": {
+      "get": {
+        "tags": [
+          "connection"
+        ],
+        "description": "Port, enabled adapters and categories, for setting up a download client. API keys are never included.",
+        "operationId": "connection",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "tags": [],
@@ -1189,6 +1218,28 @@
   },
   "components": {
     "schemas": {
+      "AdapterDto": {
+        "type": "object",
+        "description": "An enabled API adapter. Clients authenticate to it with one of the user's API keys.",
+        "required": [
+          "id",
+          "description",
+          "path"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "Provider id, also the `--enable` value: `sabnzbd`, `qbittorrent`."
+          },
+          "path": {
+            "type": "string",
+            "description": "Where the adapter is mounted, such as `/api/v2`."
+          }
+        }
+      },
       "AddJobLink": {
         "oneOf": [
           {
@@ -1351,6 +1402,38 @@
           }
         ],
         "description": "A message on the event stream."
+      },
+      "ConnectionDto": {
+        "type": "object",
+        "required": [
+          "adapters",
+          "categories"
+        ],
+        "properties": {
+          "adapters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdapterDto"
+            },
+            "description": "Only the enabled adapters; the others have no routes."
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Categories a client can pick from."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The port the daemon's API listens on. The host is whatever name or address reaches this\nmachine from the client, which the daemon can't know.",
+            "minimum": 0
+          }
+        }
       },
       "EventDto": {
         "type": "object",
