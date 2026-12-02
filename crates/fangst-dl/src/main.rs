@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use fangst_nntp::{Pool, ServerConfig};
-use fangst_usenet::{Options, Progress};
+use fangst_usenet::Progress;
 
+mod config;
 mod report;
 
 #[derive(Parser)]
@@ -50,13 +50,14 @@ struct ResetPasswordArgs {
 }
 
 /// One usenet server. `serve` saves it as the first stored server when none is stored yet and
-/// ignores it after that; `download` uses it directly.
+/// ignores it after that; `get` uses it directly. Values left out come from `[first_server]` and
+/// `[usenet]` in the settings.
 #[derive(clap::Args)]
 struct UsenetArgs {
     #[arg(long)]
     host: Option<String>,
-    #[arg(long, default_value_t = 563)]
-    port: u16,
+    #[arg(long)]
+    port: Option<u16>,
     /// Connect without TLS (usually port 119).
     #[arg(long)]
     no_tls: bool,
@@ -65,109 +66,27 @@ struct UsenetArgs {
     /// Name of the environment variable holding the password, so it stays out of shell history.
     #[arg(long, requires = "user")]
     password_env: Option<String>,
-    #[arg(long, default_value_t = 8)]
-    connections: usize,
-    #[arg(long, default_value_t = 8)]
-    pipeline: usize,
+    #[arg(long)]
+    connections: Option<usize>,
+    #[arg(long)]
+    pipeline: Option<usize>,
     /// Seconds to wait for DNS, TCP and TLS when opening a connection.
-    #[arg(long, default_value_t = 15)]
-    connect_timeout: u64,
+    #[arg(long)]
+    connect_timeout: Option<u64>,
     /// Seconds to wait for any single reply; large articles on slow links need a generous value.
-    #[arg(long, default_value_t = 60)]
-    command_timeout: u64,
-}
-
-impl UsenetArgs {
-    fn pool(&self) -> anyhow::Result<Option<Pool>> {
-        let Some(host) = &self.host else {
-            return Ok(None);
-        };
-        let credentials = match (&self.user, &self.password_env) {
-            (Some(user), Some(var)) => {
-                let password = std::env::var(var)
-                    .with_context(|| format!("environment variable {var} is not set"))?;
-                Some((user.clone(), password))
-            }
-            (Some(_), None) => bail!("--user needs --password-env"),
-            _ => None,
-        };
-        let tls = if self.no_tls {
-            None
-        } else {
-            Some(fangst_nntp::native_tls_config()?)
-        };
-        Ok(Some(Pool::new(ServerConfig {
-            host: host.clone(),
-            port: self.port,
-            tls,
-            credentials,
-            max_connections: self.connections,
-            connect_timeout: Duration::from_secs(self.connect_timeout),
-            command_timeout: Duration::from_secs(self.command_timeout),
-        })))
-    }
-
-    /// The server these flags describe, with its password, for saving as the first stored server.
-    fn first_server(
-        &self,
-    ) -> anyhow::Result<Option<(fangst_downloads::ServerSettings, Option<String>)>> {
-        let Some(host) = &self.host else {
-            return Ok(None);
-        };
-        let password = match &self.password_env {
-            Some(var) => Some(
-                std::env::var(var)
-                    .with_context(|| format!("environment variable {var} is not set"))?,
-            ),
-            None => None,
-        };
-        let settings = fangst_downloads::ServerSettings {
-            name: host.clone(),
-            host: host.clone(),
-            port: self.port,
-            tls: !self.no_tls,
-            username: self.user.clone(),
-            connections: u32::try_from(self.connections).context("--connections is too large")?,
-            priority: 0,
-            backfill: false,
-            enabled: true,
-        };
-        Ok(Some((settings, password)))
-    }
-
-    fn timeouts(&self) -> fangst_downloads::ConnectionTimeouts {
-        fangst_downloads::ConnectionTimeouts {
-            connect: Duration::from_secs(self.connect_timeout),
-            command: Duration::from_secs(self.command_timeout),
-        }
-    }
-
-    /// For the daemon: each stored server opens as many connections as it is set to, so
-    /// `--connections` only describes the first server it seeds.
-    fn serve_options(&self) -> Options {
-        Options {
-            connections: fangst_downloads::MAX_SERVER_CONNECTIONS as usize,
-            ..self.options()
-        }
-    }
-
-    fn options(&self) -> Options {
-        Options {
-            connections: self.connections,
-            pipeline_depth: self.pipeline,
-            retries: 3,
-        }
-    }
+    #[arg(long)]
+    command_timeout: Option<u64>,
 }
 
 #[derive(clap::Args)]
 struct ServeArgs {
-    /// Folder for downloads.db and the downloads themselves.
+    /// Folder for downloads.db, master.key, fangst.toml and, unless `folders.downloads` says
+    /// otherwise, the downloads.
     #[arg(long, default_value = "data")]
     data_dir: PathBuf,
-    /// Address the API listens on. Port 0 picks a free port.
-    #[arg(long, default_value = "127.0.0.1:7740")]
-    listen: String,
+    /// Address the API listens on, overriding `http.listen`. Port 0 picks a free port.
+    #[arg(long)]
+    listen: Option<String>,
     /// Name of the environment variable holding the API key. It becomes the first user's key and
     /// replaces the one set at the previous start.
     #[arg(long, default_value = "FANGST_API_KEY")]
@@ -231,41 +150,6 @@ struct TorrentArgs {
     max_active_torrents: Option<u32>,
 }
 
-impl TorrentArgs {
-    async fn engine(
-        &self,
-        data_dir: &std::path::Path,
-        defaults: &fangst_core::defaults::Torrent,
-    ) -> anyhow::Result<Option<fangst_torrent::Engine>> {
-        if self.no_torrent {
-            return Ok(None);
-        }
-        let state_dir = data_dir.join("torrent");
-        std::fs::create_dir_all(&state_dir)
-            .with_context(|| format!("creating {}", state_dir.display()))?;
-        let port = self.torrent_port.unwrap_or(defaults.listen_port);
-        let engine = fangst_torrent::Engine::start(fangst_torrent::Config {
-            listen: (std::net::Ipv4Addr::UNSPECIFIED, port).into(),
-            announce_port: self.torrent_announce_port,
-            dht: !self.no_dht,
-            local_discovery: !self.no_local_discovery,
-            upnp: !self.no_upnp,
-            state_dir: Some(state_dir),
-            download_limit: self.torrent_download_limit,
-            upload_limit: self.torrent_upload_limit,
-        })
-        .await
-        .with_context(|| format!("starting the torrent engine on port {port}"))?;
-        Ok(Some(engine))
-    }
-
-    fn max_active(&self, defaults: &fangst_core::defaults::Torrent) -> usize {
-        self.max_active_torrents
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(defaults.max_active)
-    }
-}
-
 #[derive(clap::Args)]
 struct GetArgs {
     /// The NZB file to download.
@@ -325,14 +209,18 @@ fn api_key(var: &str) -> anyhow::Result<String> {
 
 async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     let api_key = api_key(&args.api_key_env)?;
-    let defaults = fangst_core::defaults::Defaults::builtin()?;
-    let enabled = with_required_providers(&args.enabled_providers);
-    let available = builtin_providers(&args.notify, &enabled, &defaults, |name| {
+    std::fs::create_dir_all(&args.data_dir)
+        .with_context(|| format!("creating {}", args.data_dir.display()))?;
+    let (_layers, config, wrote_file) =
+        config::load(&args.data_dir, config::flag_layer(&args), true)?;
+    let defaults = &config.defaults;
+    let mut enabled_ids = config.settings.providers.enabled.clone();
+    enabled_ids.extend(args.enabled_providers.iter().cloned());
+    let enabled = with_required_providers(&enabled_ids);
+    let available = builtin_providers(&args.notify, &enabled, defaults, |name| {
         std::env::var(name).ok()
     })?;
     let registry = fangst_providers::Registry::build(available, &enabled)?;
-    std::fs::create_dir_all(&args.data_dir)
-        .with_context(|| format!("creating {}", args.data_dir.display()))?;
     let store = fangst_downloads::Store::open(&args.data_dir.join("downloads.db")).await?;
     let master_key =
         fangst_core::secret::MasterKey::load_or_create(&args.data_dir.join("master.key"))?;
@@ -340,14 +228,16 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     let auth = fangst_downloads::Auth::new(&store, Arc::clone(&master_key)).await?;
     auth.bootstrap(&api_key).await?;
     let servers = fangst_downloads::Servers::new(&store, master_key);
-    let seeded = seed_first_server(&servers, &args.usenet).await?;
-    let pools = servers.pools(args.usenet.timeouts()).await?;
+    let seeded = seed_first_server(&servers, &config).await?;
+    let timeouts = config::timeouts(defaults);
+    let pools = servers.pools(timeouts).await?;
     let server_names: Vec<String> = pools.iter().map(|s| s.name.clone()).collect();
     let runner = fangst_downloads::Runner {
         store,
         servers: fangst_downloads::ServerList::new(pools),
-        root: args.data_dir.join("downloads"),
-        options: args.usenet.serve_options(),
+        root: config.settings.folders.downloads_path(&args.data_dir),
+        // Each stored server opens as many connections as it is set to.
+        options: config::options(defaults, fangst_downloads::MAX_SERVER_CONNECTIONS as usize),
         post_processors: registry.post_processors.clone(),
     };
     let mut service = fangst_downloads::Service::new(runner)
@@ -358,38 +248,35 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
             disk_check_interval: defaults.disk.check_interval(),
         })
         .with_progress(defaults.progress.clone())
-        .with_torrent_limit(args.torrent.max_active(&defaults.torrent))
+        .with_torrent_limit(defaults.torrent.max_active)
         .with_seeding(fangst_torrent::SeedLimits {
             ratio: defaults.torrent.seed_ratio,
             time: defaults.torrent.seed_time(),
         })
-        .with_stored_servers(servers, args.usenet.timeouts());
-    let engine = args
-        .torrent
-        .engine(&args.data_dir, &defaults.torrent)
-        .await?;
+        .with_stored_servers(servers, timeouts);
+    let engine = start_torrents(defaults, &args.data_dir).await?;
     if let Some(engine) = &engine {
         service = service.with_torrents(engine.clone());
     }
 
-    let listener = tokio::net::TcpListener::bind(&args.listen)
+    let listen = &defaults.http.listen;
+    let listener = tokio::net::TcpListener::bind(listen)
         .await
-        .with_context(|| format!("listening on {}", args.listen))?;
+        .with_context(|| format!("listening on {listen}"))?;
     println!("listening on {}", listener.local_addr()?);
-    if let Some(seeded) = seeded {
-        println!("{seeded}");
+    if wrote_file {
+        println!(
+            "wrote {}; settings go there, in FANGST_<SECTION>__<KEY> variables or in flags",
+            args.data_dir.join(fangst_core::config::FILE_NAME).display()
+        );
     }
-    if server_names.is_empty() {
-        println!("no usenet server configured; usenet jobs will wait in the queue");
-    } else {
-        println!("usenet servers: {}", server_names.join(", "));
-    }
+    announce_servers(seeded.as_deref(), &server_names);
     println!("{}", describe_torrents(engine.as_ref()));
     println!("{}", describe_providers(&registry));
 
     let settings = fangst_dl_api::AuthSettings {
-        secure_cookie: args.secure_cookie,
-        trusted_proxies: args.trusted_proxies.clone(),
+        secure_cookie: defaults.http.secure_cookie,
+        trusted_proxies: config::trusted_proxies(defaults)?,
         ..fangst_dl_api::AuthSettings::from(&defaults.auth)
     };
     let app = fangst_dl_api::router_with_adapters(
@@ -420,13 +307,44 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Saves the server given by `--host` when none is stored yet; after that the stored servers are
-/// the ones that count, so editing them in the web UI is never undone by a restart.
+fn announce_servers(seeded: Option<&str>, names: &[String]) {
+    if let Some(seeded) = seeded {
+        println!("{seeded}");
+    }
+    if names.is_empty() {
+        println!("no usenet server configured; usenet jobs will wait in the queue");
+    } else {
+        println!("usenet servers: {}", names.join(", "));
+    }
+}
+
+async fn start_torrents(
+    defaults: &fangst_core::defaults::Defaults,
+    data_dir: &std::path::Path,
+) -> anyhow::Result<Option<fangst_torrent::Engine>> {
+    let Some(torrent) = config::torrent(defaults, data_dir) else {
+        return Ok(None);
+    };
+    if let Some(state_dir) = &torrent.state_dir {
+        std::fs::create_dir_all(state_dir)
+            .with_context(|| format!("creating {}", state_dir.display()))?;
+    }
+    let port = torrent.listen.port();
+    let engine = fangst_torrent::Engine::start(torrent)
+        .await
+        .with_context(|| format!("starting the torrent engine on port {port}"))?;
+    Ok(Some(engine))
+}
+
+/// Saves the server `[first_server]` (or `--host`) describes when none is stored yet; after that
+/// the stored servers are the ones that count, so editing them in the web UI is never undone by a
+/// restart.
 async fn seed_first_server(
     servers: &fangst_downloads::Servers,
-    usenet: &UsenetArgs,
+    config: &fangst_core::config::Config,
 ) -> anyhow::Result<Option<String>> {
-    let Some((settings, password)) = usenet.first_server()? else {
+    let Some((settings, password)) = config::first_server(config, |name| std::env::var(name).ok())?
+    else {
         return Ok(None);
     };
     if !servers.list().await?.is_empty() {
@@ -667,9 +585,24 @@ async fn get(args: GetArgs) -> anyhow::Result<ExitCode> {
         std::fs::read(&args.nzb).with_context(|| format!("reading {}", args.nzb.display()))?;
     let nzb = fangst_nzb::parse(&bytes, &fangst_nzb::Limits::default())
         .with_context(|| format!("parsing {}", args.nzb.display()))?;
-    let Some(pool) = args.usenet.pool()? else {
+    let mut flags = fangst_core::config::Table::new();
+    config::usenet_flags(&args.usenet, &mut flags);
+    let layers = fangst_core::config::Layers::new(
+        fangst_core::config::Table::new(),
+        fangst_core::config::env_layer(std::env::vars()),
+        flags,
+    )?;
+    let settings = layers.resolve()?;
+    let Some((server, password)) =
+        config::first_server(&settings, |name| std::env::var(name).ok())?
+    else {
         bail!("--host is required")
     };
+    let pool = config::pool(&server, password, &settings.defaults)?;
+    let options = config::options(
+        &settings.defaults,
+        usize::try_from(server.connections).unwrap_or(usize::MAX),
+    );
     let progress: fangst_usenet::ProgressFn = Arc::new(|p: &Progress| {
         if p.file_finished() {
             println!("done  {}  ({} bytes)", p.file_name, p.bytes_written);
@@ -682,14 +615,8 @@ async fn get(args: GetArgs) -> anyhow::Result<ExitCode> {
         nzb.total_bytes(),
         args.out.display()
     );
-    let report = fangst_usenet::download(
-        &nzb,
-        &args.out,
-        Arc::new(pool),
-        args.usenet.options(),
-        progress,
-    )
-    .await?;
+    let report =
+        fangst_usenet::download(&nzb, &args.out, Arc::new(pool), options, progress).await?;
 
     for file in report.files.iter().filter(|f| !f.is_complete()) {
         if !file.missing_segments.is_empty() {
@@ -728,18 +655,31 @@ mod tests {
     }
 
     #[test]
-    fn serve_lets_each_stored_server_open_its_own_connection_count() {
-        let args = serve_args(&["--connections", "8"]);
-        assert_eq!(
-            args.usenet.serve_options().connections,
-            fangst_downloads::MAX_SERVER_CONNECTIONS as usize,
-            "--connections only seeds the first server; it must not cap the stored ones"
+    fn only_given_flags_go_into_the_top_layer() {
+        let empty = crate::config::flag_layer(&serve_args(&[]));
+        assert!(
+            empty.is_empty(),
+            "a flag left out must not hide the file: {empty}"
         );
-        assert_eq!(
-            args.usenet.options().connections,
-            8,
-            "download still uses the flag"
-        );
+
+        let layer = crate::config::flag_layer(&serve_args(&[
+            "--host",
+            "news.example.com",
+            "--port",
+            "119",
+            "--no-tls",
+            "--connections",
+            "12",
+            "--no-dht",
+            "--listen",
+            "0.0.0.0:7740",
+        ]));
+        let expected: fangst_core::config::Table = str::parse(
+            "[first_server]\nhost = \"news.example.com\"\nport = 119\ntls = false\nconnections = 12\n\
+             [torrent]\ndht = false\n[http]\nlisten = \"0.0.0.0:7740\"\n",
+        )
+        .unwrap();
+        assert_eq!(layer, expected);
     }
 
     fn provider_ids(flags: &[&str], env: &[(&str, &str)]) -> anyhow::Result<Vec<String>> {

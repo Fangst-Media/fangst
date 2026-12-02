@@ -457,3 +457,92 @@ fn without_a_server_usenet_jobs_wait() {
         daemon.banner
     );
 }
+
+#[test]
+fn the_first_start_writes_a_settings_file_and_later_starts_keep_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path());
+    assert!(
+        first.banner.iter().any(|l| l.starts_with("wrote ")),
+        "{:?}",
+        first.banner
+    );
+    drop(first);
+    let path = dir.path().join("fangst.toml");
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("[folders]"), "{written}");
+
+    std::fs::write(&path, "[providers]\nenabled = []\n").unwrap();
+    let second = start(dir.path());
+    assert!(
+        !second.banner.iter().any(|l| l.starts_with("wrote ")),
+        "{:?}",
+        second.banner
+    );
+    drop(second);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[providers]\nenabled = []\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn environment_variables_alone_seed_the_first_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [
+        ("FANGST_FIRST_SERVER__HOST", "news.env.invalid"),
+        ("FANGST_FIRST_SERVER__PORT", "119"),
+        ("FANGST_FIRST_SERVER__TLS", "false"),
+        ("FANGST_FIRST_SERVER__USERNAME", "me"),
+        (
+            "FANGST_FIRST_SERVER__PASSWORD_ENV",
+            "FANGST_TEST_NNTP_PASSWORD",
+        ),
+        ("FANGST_TEST_NNTP_PASSWORD", NNTP_PASSWORD),
+    ];
+    let daemon = start_with_env(dir.path(), LOCAL_TORRENTS, &env);
+    assert!(
+        daemon
+            .banner
+            .iter()
+            .any(|l| l == "usenet servers: news.env.invalid"),
+        "{:?}",
+        daemon.banner
+    );
+    drop(daemon);
+
+    let store = fangst_downloads::Store::open(&dir.path().join("downloads.db"))
+        .await
+        .unwrap();
+    let key =
+        fangst_core::secret::MasterKey::load_or_create(&dir.path().join("master.key")).unwrap();
+    let servers = fangst_downloads::Servers::new(&store, std::sync::Arc::new(key));
+    let stored = servers.list().await.unwrap();
+    assert_eq!(stored[0].settings.port, 119);
+    assert!(!stored[0].settings.tls);
+    assert_eq!(
+        servers.password(stored[0].id).await.unwrap().as_deref(),
+        Some(NNTP_PASSWORD)
+    );
+}
+
+#[test]
+fn a_typo_in_the_settings_file_stops_the_start_and_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("fangst.toml"), "[torrent]\nmax_activ = 2\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fangst-dl"))
+        .args([
+            "serve",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+            "--no-torrent",
+        ])
+        .env("FANGST_API_KEY", KEY)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("max_activ"), "{stderr}");
+}

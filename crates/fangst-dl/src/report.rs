@@ -6,6 +6,7 @@
 //! allowlisted, so they are scrubbed instead: every credential the flags point at, URL paths and
 //! queries, magnet links, archive passwords and the home folder are taken out.
 
+use fangst_core::config::Config;
 use std::fmt::Write as _;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -34,14 +35,25 @@ pub(crate) struct ReportArgs {
 pub(crate) async fn run(args: ReportArgs) -> anyhow::Result<ExitCode> {
     let defaults = fangst_core::defaults::Defaults::builtin()?;
     let env = |name: &str| std::env::var(name).ok();
-    for name in secret_variables(&args.serve) {
+    // Read-only: a report never writes fangst.toml. Settings that don't parse are reported as such.
+    let settings = crate::config::load(
+        &args.serve.data_dir,
+        crate::config::flag_layer(&args.serve),
+        false,
+    )
+    .ok()
+    .map(|(_, config, _)| config);
+    for name in secret_variables(&args.serve, settings.as_ref()) {
         if env(name).is_none() {
             eprintln!(
                 "warning: {name} is not set here, so its value can't be removed from logs; run the report with the daemon's environment"
             );
         }
     }
-    let scrubber = Scrubber::new(known_secrets(&args.serve, env), std::env::home_dir());
+    let scrubber = Scrubber::new(
+        known_secrets(&args.serve, settings.as_ref(), env),
+        std::env::home_dir(),
+    );
 
     let mut entries = vec![
         (
@@ -49,7 +61,11 @@ pub(crate) async fn run(args: ReportArgs) -> anyhow::Result<ExitCode> {
             readme(defaults.report.recent_jobs, args.logs.len()),
         ),
         ("machine.txt".to_owned(), machine(&args.serve.data_dir)),
-        ("config.txt".to_owned(), config(&args.serve, &defaults, env)),
+        (
+            "config.txt".to_owned(),
+            // Folder paths can hold the home folder; everything else here is allowlisted.
+            scrubber.scrub(&config(&args.serve, settings.as_ref(), env)),
+        ),
         (
             "jobs.txt".to_owned(),
             scrubber.scrub(&jobs(&args.serve.data_dir, defaults.report.recent_jobs).await),
@@ -73,25 +89,34 @@ pub(crate) async fn run(args: ReportArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Every credential the daemon's flags give or point at, so free text can be scrubbed of them.
-fn known_secrets(serve: &ServeArgs, env: impl Fn(&str) -> Option<String>) -> Vec<String> {
+/// Every credential the daemon's settings give or point at, so free text can be scrubbed of them.
+fn known_secrets(
+    serve: &ServeArgs,
+    settings: Option<&Config>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
     let given = [
         serve.usenet.user.clone(),
+        settings.and_then(|c| c.settings.first_server.username.clone()),
         serve.notify.webhook_url.clone(),
         serve.notify.ntfy_topic.clone(),
     ];
-    secret_variables(serve)
+    secret_variables(serve, settings)
         .map(env)
         .chain(given)
         .flatten()
         .collect()
 }
 
-/// Names of the environment variables the flags say hold a credential.
-fn secret_variables(serve: &ServeArgs) -> impl Iterator<Item = &str> {
+/// Names of the environment variables the settings say hold a credential.
+fn secret_variables<'a>(
+    serve: &'a ServeArgs,
+    settings: Option<&'a Config>,
+) -> impl Iterator<Item = &'a str> {
     [
         Some(serve.api_key_env.as_str()),
         serve.usenet.password_env.as_deref(),
+        settings.and_then(|c| c.settings.first_server.password_env.as_deref()),
         serve.notify.webhook_token_env.as_deref(),
         serve.notify.ntfy_token_env.as_deref(),
         serve.notify.discord_webhook_env.as_deref(),
@@ -198,29 +223,49 @@ fn optional(value: Option<impl ToString>) -> String {
 
 fn config(
     serve: &ServeArgs,
-    defaults: &fangst_core::defaults::Defaults,
+    settings: Option<&Config>,
     env: impl Fn(&str) -> Option<String>,
 ) -> String {
-    let usenet = &serve.usenet;
-    let torrent = &serve.torrent;
+    // The error could quote a value from the file or a variable, so only its existence is told.
+    let Some(config) = settings else {
+        return "# The settings could not be read; `fangst-dl serve` with the same flags says why.\n"
+            .to_owned();
+    };
+    let d = &config.defaults;
+    let s = &config.settings;
+    let first = &s.first_server;
     let notify = &serve.notify;
+    let mut enabled = s.providers.enabled.clone();
+    enabled.extend(serve.enabled_providers.iter().cloned());
     format!(
-        "# The flags this report was run with. Credentials only say whether they are set.
-listen = {}
-secure_cookie = {}
+        "# The daemon's settings from fangst.toml, the environment and these flags. Credentials only
+# say whether they are set.
 api_key = {}
 enabled = {}
+setup_completed = {}
 
-[usenet]
+[http]
+listen = {}
+secure_cookie = {}
+trusted_proxies = {}
+
+[folders]
+downloads = {}
+media = {}
+
+[first_server]
 host = {}
 port = {}
 tls = {}
 user = {}
 password = {}
 connections = {}
+
+[usenet]
 pipeline = {}
 connect_timeout_secs = {}
 command_timeout_secs = {}
+retries = {}
 
 [torrent]
 engine = {}
@@ -241,28 +286,33 @@ ntfy_topic = {}
 ntfy_token = {}
 discord_webhook = {}
 ",
-        serve.listen,
-        serve.secure_cookie,
         named_presence(Some(&serve.api_key_env), &env),
-        crate::with_required_providers(&serve.enabled_providers).join(", "),
-        optional(usenet.host.as_ref()),
-        usenet.port,
-        !usenet.no_tls,
-        presence(usenet.user.as_deref()),
-        named_presence(usenet.password_env.as_deref(), &env),
-        usenet.connections,
-        usenet.pipeline,
-        usenet.connect_timeout,
-        usenet.command_timeout,
-        if torrent.no_torrent { "off" } else { "on" },
-        torrent.torrent_port.unwrap_or(defaults.torrent.listen_port),
-        optional(torrent.torrent_announce_port),
-        !torrent.no_dht,
-        !torrent.no_local_discovery,
-        !torrent.no_upnp,
-        optional(torrent.torrent_download_limit),
-        optional(torrent.torrent_upload_limit),
-        torrent.max_active(&defaults.torrent),
+        crate::with_required_providers(&enabled).join(", "),
+        s.setup.completed,
+        d.http.listen,
+        d.http.secure_cookie,
+        d.http.trusted_proxies.len(),
+        s.folders.downloads_path(&serve.data_dir).display(),
+        optional(s.folders.media_path(&serve.data_dir).map(|p| p.display().to_string())),
+        optional(first.host.as_ref()),
+        first.port.unwrap_or(d.usenet.port),
+        first.tls.unwrap_or(d.usenet.tls),
+        presence(first.username.as_deref()),
+        named_presence(first.password_env.as_deref(), &env),
+        first.connections.unwrap_or(d.usenet.connections),
+        d.usenet.pipeline,
+        d.usenet.connect_timeout_secs,
+        d.usenet.command_timeout_secs,
+        d.usenet.retries,
+        if d.torrent.enabled { "on" } else { "off" },
+        d.torrent.listen_port,
+        d.torrent.announce_port,
+        d.torrent.dht,
+        d.torrent.local_discovery,
+        d.torrent.upnp,
+        d.torrent.download_limit,
+        d.torrent.upload_limit,
+        d.torrent.max_active,
         notify.webhook_url.as_deref().map_or_else(
             || "none".to_owned(),
             |url| format!("set, {}", url_origin(url))
