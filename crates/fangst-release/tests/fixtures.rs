@@ -1,5 +1,6 @@
-//! Checks the parser against `fixtures/release-names/`, which were produced by running the old
-//! TypeScript parser (`fixtures/release-names/export.ts`), so every field must match exactly.
+//! Checks the parser against `fixtures/release-names/`. The cases started as the output of the old
+//! TypeScript parser and are now edited by hand; where they differ from it, the difference is a
+//! fixed bug. Every field must match exactly.
 
 use fangst_release::{
     ParsedRelease, TierSource, detect_streaming_service, parse, release_group_tier,

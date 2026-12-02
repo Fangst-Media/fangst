@@ -1,0 +1,45 @@
+# Streaming services from the Dictionarry database (https://github.com/Dictionarry-Hub/database).
+# The first row that matches wins, so order matters. Patterns run case-insensitively with ASCII
+# semantics. Dictionarry's lookaheads are folded into the pattern, which is equivalent when only
+# asking whether a name matches. A lookbehind becomes `not_after`: a pattern that must not end
+# right where the match starts. `[^\n\r]` stands in for JavaScript's `.`.
+# `MA` also appears in `DTS-HD MA`, which is audio, not Movies Anywhere.
+# A `+` before a separator has no word boundary after it, so `Apple TV+` and `Disney+` end there.
+# name	abbreviation	pattern	not_after
+Amazon Prime	AMAZ	\b(?:AMZN\b|AMAZON\b\s*[^\n\r](?:WEB-?DL|WEBRIP))	
+Apple TV+	ATVP	\b(?:(?:ATVP|ATV|APTV)\b|Apple[ ._-]?TV\+)	
+BBC iPlayer	BBCI	\b(iP)\b	
+Bravia Core	BRAV	\b(?:BCORE\b|CORE\b\s*[^\n\r](?:WEB-?DL|WEBRIP))	
+Crave	CRAV	\b(?:CRAV\b|CRAVE\b\s*[^\n\r](?:WEB-?DL|WEBRIP))	
+Criterion Channel	CRIT	\b(CRiT)\b	
+Disney+	DSNP	\b(?:(?:dsnp|dsnyp?)\b|disney\+)	
+Dropout TV	DROP	\b(DRPO)\b	
+Google TV	GOOG	\b(PLAY)\b[ ._-]web[ ._-]?(dl|rip)?\b	
+Google TV Rename	GOOG	\[(PLAY)\b|\b(PLAY)\]	
+HBO Max	HBOM	\b(?:HMAX\b|HBOM\b|HBO[ ._-]?MAX\b\s*[^\n\r](?:WEB-?DL|WEBRIP))	
+Hotstar	HOTS	\b(HTSR)\b	
+Hulu	HULU	\b(Hulu)\b	
+iQIYI	IQIYI	\b(IQIYI|IQ)\b	
+iTunes	IT	\b(it|itunes)\b[ ._-]web[ ._-]?(dl|rip)\b	
+iTunes Rename	ITUN	\[(iT)\b|\b(iT)\]	
+KCW	KCW	\b(KCW|Kocowa)\b	
+Max	MAX	\bmax\b[ ._-]web[ ._-]?(dl|rip)\b	hbo[ ._-]
+Max Rename	MAXR	\[(MAX)\b|\b(MAX)\]	
+Movies Anywhere	MOVI	\bma\b[^\n\r]*\bweb[ ._-]?(dl|rip)\b	dts[ .-]?hd[ .-]?
+Mubi	MUBI	\b(MUBI)\b	
+Netflix	NF	\b(NF|Netflix)\b	
+Now	NOW	\b(now)\b[ ._-]web[ ._-]?(dl|rip)?\b	
+Now Rename	NOWR	\[(NOW)\b|\b(NOW)\]	
+Paramount+	PMTP	\b(PMTP|Paramount Plus)\b	
+Peacock TV	PEAC	\b(?:PCOK\b|Peacock\b\s*[^\n\r](?:WEB-?DL|WEBRIP))	
+Roku	ROKU	\b(ROKU)\b	
+Showtime	SHO	\b(sho|showtime)\b[ ._-]web[ ._-]?(dl|rip)?\b	
+Showtime Rename	SHOW	\[(SHO)\b|\b(SHO)\]	
+Stan	STAN	\b(stan)\b[ ._-]web[ ._-]?(dl|rip)?\b	
+Stan Rename	STAN	\[(STAN)\b|\b(STAN)\]	
+TVING	TVIN	\b(TVING)\b	
+Viki	VIKI	\b(Viki)\b	
+Viu	VIU	\b(Viu)\b	
+Wavve	WAVV	\b(Wavve)\b	
+WeTV	WETV	\b(WeTV)\b	
+Youku	YOUKU	\b(Youku|YK)\b	

@@ -11,10 +11,9 @@ pub struct StreamingService {
     pub abbreviation: &'static str,
 }
 
-/// One row of the Dictionarry streaming-service table. The source patterns use lookarounds,
-/// which the `regex` crate lacks. Lookaheads are folded into `pattern`, which is equivalent when
-/// only asking whether a name matches. A lookbehind becomes `not_after`: a pattern that must not
-/// end right where the match starts.
+const DATA: &str = include_str!("../data/streaming-services.tsv");
+
+/// One row of `data/streaming-services.tsv`; the file header explains the columns.
 struct Row {
     name: &'static str,
     abbreviation: &'static str,
@@ -22,94 +21,21 @@ struct Row {
     not_after: Option<&'static str>,
 }
 
-const fn row(name: &'static str, abbreviation: &'static str, pattern: &'static str) -> Row {
-    Row {
-        name,
-        abbreviation,
-        pattern,
-        not_after: None,
-    }
+fn parse_row(line: &'static str) -> Option<Row> {
+    let mut cols = line.split('\t');
+    let row = Row {
+        name: cols.next().filter(|s| !s.is_empty())?,
+        abbreviation: cols.next().filter(|s| !s.is_empty())?,
+        pattern: cols.next().filter(|s| !s.is_empty())?,
+        not_after: cols.next().filter(|s| !s.is_empty()),
+    };
+    cols.next().is_none().then_some(row)
 }
 
-// Order matters: the first service that matches wins. `[^\n\r]` stands in for JavaScript's `.`.
-const ROWS: &[Row] = &[
-    row(
-        "Amazon Prime",
-        "AMAZ",
-        r"\b(?:AMZN\b|AMAZON\b\s*[^\n\r](?:WEB-?DL|WEBRIP))",
-    ),
-    row("Apple TV+", "ATVP", r"\b(ATVP|ATV|APTV|Apple TV\+)\s*\b"),
-    row("BBC iPlayer", "BBCI", r"\b(iP)\b"),
-    row(
-        "Bravia Core",
-        "BRAV",
-        r"\b(?:BCORE\b|CORE\b\s*[^\n\r](?:WEB-?DL|WEBRIP))",
-    ),
-    row(
-        "Crave",
-        "CRAV",
-        r"\b(?:CRAV\b|CRAVE\b\s*[^\n\r](?:WEB-?DL|WEBRIP))",
-    ),
-    row("Criterion Channel", "CRIT", r"\b(CRiT)\b"),
-    row("Disney+", "DSNP", r"\b(dsnp|dsny(p)?|disney\+)\s*\b"),
-    row("Dropout TV", "DROP", r"\b(DRPO)\b"),
-    row(
-        "Google TV",
-        "GOOG",
-        r"\b(PLAY)\b[ ._-]web[ ._-]?(dl|rip)?\b",
-    ),
-    row("Google TV Rename", "GOOG", r"\[(PLAY)\b|\b(PLAY)\]"),
-    row(
-        "HBO Max",
-        "HBOM",
-        r"\b(?:HMAX\b|HBOM\b|HBO[ ._-]?MAX\b\s*[^\n\r](?:WEB-?DL|WEBRIP))",
-    ),
-    row("Hotstar", "HOTS", r"\b(HTSR)\b"),
-    row("Hulu", "HULU", r"\b(Hulu)\b"),
-    row("iQIYI", "IQIYI", r"\b(IQIYI|IQ)\b"),
-    row("iTunes", "IT", r"\b(it|itunes)\b[ ._-]web[ ._-]?(dl|rip)\b"),
-    row("iTunes Rename", "ITUN", r"\[(iT)\b|\b(iT)\]"),
-    row("KCW", "KCW", r"\b(KCW|Kocowa)\b"),
-    Row {
-        name: "Max",
-        abbreviation: "MAX",
-        pattern: r"\bmax\b[ ._-]web[ ._-]?(dl|rip)\b",
-        not_after: Some(r"hbo[ ._-]"),
-    },
-    row("Max Rename", "MAXR", r"\[(MAX)\b|\b(MAX)\]"),
-    // `MA` also appears in `DTS-HD MA`, which is audio, not the service.
-    Row {
-        name: "Movies Anywhere",
-        abbreviation: "MOVI",
-        pattern: r"\bma\b[^\n\r]*\bweb[ ._-]?(dl|rip)\b",
-        not_after: Some(r"dts[ .-]?hd[ .-]?"),
-    },
-    row("Mubi", "MUBI", r"\b(MUBI)\b"),
-    row("Netflix", "NF", r"\b(NF|Netflix)\b"),
-    row("Now", "NOW", r"\b(now)\b[ ._-]web[ ._-]?(dl|rip)?\b"),
-    row("Now Rename", "NOWR", r"\[(NOW)\b|\b(NOW)\]"),
-    row("Paramount+", "PMTP", r"\b(PMTP|Paramount Plus)\b"),
-    row(
-        "Peacock TV",
-        "PEAC",
-        r"\b(?:PCOK\b|Peacock\b\s*[^\n\r](?:WEB-?DL|WEBRIP))",
-    ),
-    row("Roku", "ROKU", r"\b(ROKU)\b"),
-    row(
-        "Showtime",
-        "SHO",
-        r"\b(sho|showtime)\b[ ._-]web[ ._-]?(dl|rip)?\b",
-    ),
-    row("Showtime Rename", "SHOW", r"\[(SHO)\b|\b(SHO)\]"),
-    row("Stan", "STAN", r"\b(stan)\b[ ._-]web[ ._-]?(dl|rip)?\b"),
-    row("Stan Rename", "STAN", r"\[(STAN)\b|\b(STAN)\]"),
-    row("TVING", "TVIN", r"\b(TVING)\b"),
-    row("Viki", "VIKI", r"\b(Viki)\b"),
-    row("Viu", "VIU", r"\b(Viu)\b"),
-    row("Wavve", "WAVV", r"\b(Wavve)\b"),
-    row("WeTV", "WETV", r"\b(WeTV)\b"),
-    row("Youku", "YOUKU", r"\b(Youku|YK)\b"),
-];
+fn data_rows() -> impl Iterator<Item = &'static str> {
+    DATA.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
 
 struct Compiled {
     service: StreamingService,
@@ -136,7 +62,8 @@ impl Compiled {
 }
 
 static SERVICES: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
-    ROWS.iter()
+    data_rows()
+        .filter_map(parse_row)
         .map(|r| Compiled {
             service: StreamingService {
                 name: r.name,
@@ -164,6 +91,23 @@ mod tests {
 
     fn abbreviation(name: &str) -> Option<&'static str> {
         detect_streaming_service(name).map(|s| s.abbreviation)
+    }
+
+    #[test]
+    fn every_data_row_parses_and_compiles() {
+        let bad: Vec<_> = data_rows().filter(|l| parse_row(l).is_none()).collect();
+        assert!(bad.is_empty(), "unparseable rows: {bad:?}");
+        assert_eq!(SERVICES.len(), data_rows().count());
+    }
+
+    #[test]
+    fn plus_services_end_at_the_plus() {
+        assert_eq!(abbreviation("Movie.Apple TV+.WEB-DL"), Some("ATVP"));
+        assert_eq!(abbreviation("Movie.Apple.TV+.WEB-DL"), Some("ATVP"));
+        assert_eq!(abbreviation("Movie.Apple TV+HEVC"), Some("ATVP"));
+        assert_eq!(abbreviation("Movie.Disney+.WEB-DL"), Some("DSNP"));
+        assert_eq!(abbreviation("Movie.DSNP.WEB-DL"), Some("DSNP"));
+        assert_eq!(abbreviation("Movie.ATVx.WEB-DL"), None);
     }
 
     #[test]
