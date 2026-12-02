@@ -49,7 +49,8 @@ struct ResetPasswordArgs {
     password_env: Option<String>,
 }
 
-/// One usenet server. Config files and several servers arrive with #16 and #31.
+/// One usenet server. `serve` saves it as the first stored server when none is stored yet and
+/// ignores it after that; `download` uses it directly.
 #[derive(clap::Args)]
 struct UsenetArgs {
     #[arg(long)]
@@ -104,6 +105,50 @@ impl UsenetArgs {
             connect_timeout: Duration::from_secs(self.connect_timeout),
             command_timeout: Duration::from_secs(self.command_timeout),
         })))
+    }
+
+    /// The server these flags describe, with its password, for saving as the first stored server.
+    fn first_server(
+        &self,
+    ) -> anyhow::Result<Option<(fangst_downloads::ServerSettings, Option<String>)>> {
+        let Some(host) = &self.host else {
+            return Ok(None);
+        };
+        let password = match &self.password_env {
+            Some(var) => Some(
+                std::env::var(var)
+                    .with_context(|| format!("environment variable {var} is not set"))?,
+            ),
+            None => None,
+        };
+        let settings = fangst_downloads::ServerSettings {
+            name: host.clone(),
+            host: host.clone(),
+            port: self.port,
+            tls: !self.no_tls,
+            username: self.user.clone(),
+            connections: u32::try_from(self.connections).context("--connections is too large")?,
+            priority: 0,
+            backfill: false,
+            enabled: true,
+        };
+        Ok(Some((settings, password)))
+    }
+
+    fn timeouts(&self) -> fangst_downloads::ConnectionTimeouts {
+        fangst_downloads::ConnectionTimeouts {
+            connect: Duration::from_secs(self.connect_timeout),
+            command: Duration::from_secs(self.command_timeout),
+        }
+    }
+
+    /// For the daemon: each stored server opens as many connections as it is set to, so
+    /// `--connections` only describes the first server it seeds.
+    fn serve_options(&self) -> Options {
+        Options {
+            connections: fangst_downloads::MAX_SERVER_CONNECTIONS as usize,
+            ..self.options()
+        }
     }
 
     fn options(&self) -> Options {
@@ -266,20 +311,20 @@ fn main() -> ExitCode {
     }
 }
 
-async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
-    let api_key = std::env::var(&args.api_key_env).with_context(|| {
-        format!(
-            "set the API key in the {} environment variable",
-            args.api_key_env
-        )
-    })?;
+fn api_key(var: &str) -> anyhow::Result<String> {
+    let api_key = std::env::var(var)
+        .with_context(|| format!("set the API key in the {var} environment variable"))?;
     if api_key.chars().count() < fangst_downloads::MIN_API_KEY_CHARS {
         bail!(
-            "the API key in {} must be at least {} characters; `openssl rand -hex 24` makes one",
-            args.api_key_env,
+            "the API key in {var} must be at least {} characters; `openssl rand -hex 24` makes one",
             fangst_downloads::MIN_API_KEY_CHARS
         );
     }
+    Ok(api_key)
+}
+
+async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
+    let api_key = api_key(&args.api_key_env)?;
     let defaults = fangst_core::defaults::Defaults::builtin()?;
     let enabled = with_required_providers(&args.enabled_providers);
     let available = builtin_providers(&args.notify, &enabled, &defaults, |name| {
@@ -291,18 +336,18 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
     let store = fangst_downloads::Store::open(&args.data_dir.join("downloads.db")).await?;
     let master_key =
         fangst_core::secret::MasterKey::load_or_create(&args.data_dir.join("master.key"))?;
-    let auth = fangst_downloads::Auth::new(&store, Arc::new(master_key)).await?;
+    let master_key = Arc::new(master_key);
+    let auth = fangst_downloads::Auth::new(&store, Arc::clone(&master_key)).await?;
     auth.bootstrap(&api_key).await?;
-    let pool = args.usenet.pool()?;
-    let has_server = pool.is_some();
+    let servers = fangst_downloads::Servers::new(&store, master_key);
+    let seeded = seed_first_server(&servers, &args.usenet).await?;
+    let pools = servers.pools(args.usenet.timeouts()).await?;
+    let server_names: Vec<String> = pools.iter().map(|s| s.name.clone()).collect();
     let runner = fangst_downloads::Runner {
         store,
-        // Without a server the queue still accepts jobs; they wait until one is configured.
-        servers: vec![fangst_usenet::Server::primary(Arc::new(
-            pool.unwrap_or_else(|| Pool::new(placeholder_server())),
-        ))],
+        servers: fangst_downloads::ServerList::new(pools),
         root: args.data_dir.join("downloads"),
-        options: args.usenet.options(),
+        options: args.usenet.serve_options(),
         post_processors: registry.post_processors.clone(),
     };
     let mut service = fangst_downloads::Service::new(runner)
@@ -317,10 +362,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         .with_seeding(fangst_torrent::SeedLimits {
             ratio: defaults.torrent.seed_ratio,
             time: defaults.torrent.seed_time(),
-        });
-    if !has_server {
-        service = service.without_usenet();
-    }
+        })
+        .with_stored_servers(servers, args.usenet.timeouts());
     let engine = args
         .torrent
         .engine(&args.data_dir, &defaults.torrent)
@@ -333,8 +376,13 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         .await
         .with_context(|| format!("listening on {}", args.listen))?;
     println!("listening on {}", listener.local_addr()?);
-    if !has_server {
+    if let Some(seeded) = seeded {
+        println!("{seeded}");
+    }
+    if server_names.is_empty() {
         println!("no usenet server configured; usenet jobs will wait in the queue");
+    } else {
+        println!("usenet servers: {}", server_names.join(", "));
     }
     println!("{}", describe_torrents(engine.as_ref()));
     println!("{}", describe_providers(&registry));
@@ -350,6 +398,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         settings,
         fangst_dl_api::FetchLimits::default(),
         &registry.adapters,
+        Some(listener.local_addr()?.port()),
     );
     let worker = tokio::spawn({
         let service = service.clone();
@@ -369,6 +418,31 @@ async fn serve(args: ServeArgs) -> anyhow::Result<ExitCode> {
         engine.shutdown().await;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Saves the server given by `--host` when none is stored yet; after that the stored servers are
+/// the ones that count, so editing them in the web UI is never undone by a restart.
+async fn seed_first_server(
+    servers: &fangst_downloads::Servers,
+    usenet: &UsenetArgs,
+) -> anyhow::Result<Option<String>> {
+    let Some((settings, password)) = usenet.first_server()? else {
+        return Ok(None);
+    };
+    if !servers.list().await?.is_empty() {
+        return Ok(Some(format!(
+            "--host is ignored: usenet servers are stored in the database; change them in the web UI or API (--host {})",
+            settings.host
+        )));
+    }
+    servers
+        .add(&settings, password.as_deref())
+        .await
+        .context("saving --host as the first usenet server")?;
+    Ok(Some(format!(
+        "saved --host {} as the first usenet server; change servers in the web UI or API from now on",
+        settings.host
+    )))
 }
 
 /// The safety check runs for every job, whatever `--enable` says: without it, extraction or a
@@ -568,18 +642,6 @@ async fn reset_password(args: ResetPasswordArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn placeholder_server() -> ServerConfig {
-    ServerConfig {
-        host: "localhost".to_owned(),
-        port: 0,
-        tls: None,
-        credentials: None,
-        max_connections: 1,
-        connect_timeout: Duration::from_secs(1),
-        command_timeout: Duration::from_secs(1),
-    }
-}
-
 fn openapi(args: &OpenapiArgs) -> anyhow::Result<ExitCode> {
     let generated = fangst_dl_api::openapi_json();
     if !args.check {
@@ -663,6 +725,21 @@ mod tests {
             Command::Serve(args) => *args,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn serve_lets_each_stored_server_open_its_own_connection_count() {
+        let args = serve_args(&["--connections", "8"]);
+        assert_eq!(
+            args.usenet.serve_options().connections,
+            fangst_downloads::MAX_SERVER_CONNECTIONS as usize,
+            "--connections only seeds the first server; it must not cap the stored ones"
+        );
+        assert_eq!(
+            args.usenet.options().connections,
+            8,
+            "download still uses the flag"
+        );
     }
 
     fn provider_ids(flags: &[&str], env: &[(&str, &str)]) -> anyhow::Result<Vec<String>> {

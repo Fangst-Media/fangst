@@ -80,7 +80,7 @@ async fn harness(adapters: &[Arc<dyn ApiAdapter>], fetch: FetchLimits) -> Harnes
     auth.bootstrap(KEY).await.unwrap();
     let runner = Runner {
         store,
-        servers: vec![fangst_usenet::Server::primary(Arc::new(
+        servers: fangst_downloads::ServerList::new(vec![fangst_usenet::Server::primary(Arc::new(
             fangst_nntp::Pool::new(fangst_nntp::ServerConfig {
                 host: "localhost".to_owned(),
                 port: 0,
@@ -90,7 +90,7 @@ async fn harness(adapters: &[Arc<dyn ApiAdapter>], fetch: FetchLimits) -> Harnes
                 connect_timeout: Duration::from_secs(1),
                 command_timeout: Duration::from_secs(1),
             }),
-        ))],
+        ))]),
         root: dir.path().join("downloads"),
         post_processors: Vec::new(),
         options: fangst_usenet::Options {
@@ -108,6 +108,7 @@ async fn harness(adapters: &[Arc<dyn ApiAdapter>], fetch: FetchLimits) -> Harnes
             AuthSettings::default(),
             fetch,
             adapters,
+            Some(7740),
         ),
         nzb: library.nzb(),
         _dir: dir,
@@ -323,4 +324,28 @@ async fn an_adapter_caps_the_body_of_its_open_routes() {
         call(&h.app, post("longer than sixteen bytes")).await.0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
+}
+
+#[tokio::test]
+async fn connection_details_name_the_port_the_enabled_adapters_and_the_categories() {
+    let h = harness(&[Arc::new(Probe)], FetchLimits::default()).await;
+    let request = Request::put("/api/v1/categories/tv")
+        .header("x-api-key", KEY)
+        .body(Body::empty())
+        .unwrap();
+    assert!(call(&h.app, request).await.0.is_success());
+
+    let request = Request::get("/api/v1/connection")
+        .header("x-api-key", KEY)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&h.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let details: fangst_dl_api::ConnectionDto = serde_json::from_str(&body).unwrap();
+    assert_eq!(details.port, Some(7740));
+    assert_eq!(details.categories, ["tv"]);
+    assert_eq!(details.adapters.len(), 1);
+    assert_eq!(details.adapters[0].id, "adapter-probe");
+    assert_eq!(details.adapters[0].path, "/api");
+    assert!(!body.contains(KEY), "the API key is never shown");
 }

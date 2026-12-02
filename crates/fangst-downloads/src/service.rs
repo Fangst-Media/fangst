@@ -15,6 +15,7 @@ use tokio::task::AbortHandle;
 
 use crate::notify::{self, Notifications};
 use crate::seeding::{CategorySeeding, Reseed};
+use crate::servers::{ConnectionTimeouts, Password, ServerSettings, Servers, StoredServer};
 use crate::torrent::{Finished, TorrentRunner, TorrentSource, TorrentStatus};
 use crate::{Error, Job, Kind, Progress, Runner, Status, Store};
 
@@ -43,6 +44,15 @@ pub struct Service {
     notifications: Arc<Notifications>,
     progress: ProgressSettings,
     seeding: SeedLimits,
+    stored_servers: Option<Arc<StoredServers>>,
+}
+
+struct StoredServers {
+    servers: Servers,
+    timeouts: ConnectionTimeouts,
+    /// Held across a change and the rebuild of the pools, so two edits can't publish their pools
+    /// in the wrong order.
+    edit: tokio::sync::Mutex<()>,
 }
 
 impl Service {
@@ -68,7 +78,92 @@ impl Service {
                 time: defaults.torrent.seed_time(),
             },
             progress: defaults.progress,
+            stored_servers: None,
         }
+    }
+
+    /// Lets callers manage the usenet servers kept in the database; every change rebuilds the
+    /// pools later jobs download from.
+    #[must_use]
+    pub fn with_stored_servers(mut self, servers: Servers, timeouts: ConnectionTimeouts) -> Self {
+        self.stored_servers = Some(Arc::new(StoredServers {
+            servers,
+            timeouts,
+            edit: tokio::sync::Mutex::new(()),
+        }));
+        self
+    }
+
+    fn stored_servers(&self) -> Result<&StoredServers, Error> {
+        self.stored_servers
+            .as_deref()
+            .ok_or_else(|| Error::Invalid("this daemon keeps no usenet servers".to_owned()))
+    }
+
+    async fn reload(&self, stored: &StoredServers) -> Result<(), Error> {
+        self.set_servers(stored.servers.pools(stored.timeouts).await?);
+        Ok(())
+    }
+
+    /// # Errors
+    /// When no servers are stored by this service, or the database read fails.
+    pub async fn servers(&self) -> Result<Vec<StoredServer>, Error> {
+        self.stored_servers()?.servers.list().await
+    }
+
+    /// The stored password of a server in plain text, for testing `settings` before they are
+    /// saved. Refused when the settings would send it to another host, port or user, or without
+    /// TLS. Never send it to a client.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] when the password would move, [`Error::NotFound`] for an unknown server.
+    pub async fn password_for_retest(
+        &self,
+        id: i64,
+        settings: &ServerSettings,
+    ) -> Result<Option<String>, Error> {
+        self.stored_servers()?
+            .servers
+            .password_for_retest(id, settings)
+            .await
+    }
+
+    /// # Errors
+    /// [`Error::Invalid`] for bad settings, or a database error.
+    pub async fn add_server(
+        &self,
+        settings: &ServerSettings,
+        password: Option<&str>,
+    ) -> Result<StoredServer, Error> {
+        let stored = self.stored_servers()?;
+        let _edit = stored.edit.lock().await;
+        let id = stored.servers.add(settings, password).await?;
+        self.reload(stored).await?;
+        stored.servers.get(id).await
+    }
+
+    /// # Errors
+    /// [`Error::NotFound`] for an unknown server, [`Error::Invalid`] for bad settings.
+    pub async fn update_server(
+        &self,
+        id: i64,
+        settings: &ServerSettings,
+        password: Password,
+    ) -> Result<StoredServer, Error> {
+        let stored = self.stored_servers()?;
+        let _edit = stored.edit.lock().await;
+        stored.servers.update(id, settings, password).await?;
+        self.reload(stored).await?;
+        stored.servers.get(id).await
+    }
+
+    /// # Errors
+    /// [`Error::NotFound`] for an unknown server, or a database error.
+    pub async fn delete_server(&self, id: i64) -> Result<(), Error> {
+        let stored = self.stored_servers()?;
+        let _edit = stored.edit.lock().await;
+        stored.servers.delete(id).await?;
+        self.reload(stored).await
     }
 
     /// The seeding limits for torrents whose category sets none of its own.
@@ -110,6 +205,13 @@ impl Service {
     pub fn with_notifications(mut self, notifications: Notifications) -> Self {
         self.notifications = Arc::new(notifications);
         self
+    }
+
+    /// Downloads later usenet jobs from `servers`; a job already running keeps its servers. With
+    /// none, usenet jobs wait in the queue.
+    pub fn set_servers(&self, servers: Vec<fangst_usenet::Server>) {
+        self.runner.servers.replace(servers);
+        self.wake.notify_one();
     }
 
     /// Leaves usenet jobs waiting in the queue, for when no usenet server is configured.
@@ -428,6 +530,10 @@ impl Service {
             return std::future::pending().await;
         }
         loop {
+            if self.runner.servers.current().is_empty() {
+                let _ = tokio::time::timeout(IDLE_POLL, self.wake.notified()).await;
+                continue;
+            }
             let Some(job) = self.runner.store.next_queued_of(Kind::Usenet).await? else {
                 let _ = tokio::time::timeout(IDLE_POLL, self.wake.notified()).await;
                 continue;

@@ -9,15 +9,19 @@ use std::sync::Arc;
 
 mod adapters;
 mod auth;
+mod connection;
 mod fetch;
 mod limit;
 mod proxy;
+mod servers;
 
 pub use auth::{AuthSettings, LoginRequest, PasswordChange, UserDto};
+pub use connection::{AdapterDto, ConnectionDto};
 pub use fetch::FetchLimits;
 pub use ipnet::IpNet;
 pub use limit::LoginLimits;
 pub use proxy::parse_trusted_proxy;
+pub use servers::{ServerDto, ServerInput, ServerTestRequest, ServerTestResult, ServerUpdate};
 
 use axum::Json;
 use axum::Router;
@@ -41,13 +45,14 @@ struct ApiState {
     settings: Arc<AuthSettings>,
     limiter: Arc<limit::Limiter>,
     jobs: adapters::ServiceJobs,
+    connection: Arc<connection::Listening>,
 }
 
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Fangst download daemon", description = "Native API of fangst-dl."),
-    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, test_server),
-    components(schemas(Health, JobDto, EventDto, ApiError, ChangeDto, JobStatus, JobKind, TorrentStatusDto, TorrentFileDto, CategoryChange, SeedingLimitsDto, CategorySeedingDto, AddJobLink, AddJobUrl, AddJobMagnet, ServerTestRequest, ServerTestResult, UserDto, LoginRequest, PasswordChange)),
+    paths(health, auth::login, auth::logout, auth::me, auth::change_password, list_jobs, add_job, get_job, pause_job, resume_job, delete_job, job_timeline, job_torrent, set_job_category, list_categories, create_category, get_category_seeding, set_category_seeding, reset_category_seeding, events, servers::test_server, servers::list_servers, servers::add_server, servers::update_server, servers::delete_server, connection::connection),
+    components(schemas(Health, JobDto, EventDto, ApiError, ChangeDto, JobStatus, JobKind, TorrentStatusDto, TorrentFileDto, CategoryChange, SeedingLimitsDto, CategorySeedingDto, AddJobLink, AddJobUrl, AddJobMagnet, ServerTestRequest, ServerTestResult, ServerDto, ServerInput, ServerUpdate, ConnectionDto, AdapterDto, UserDto, LoginRequest, PasswordChange)),
     modifiers(&ApiKeyScheme),
     security(("api_key" = []), ("session" = []))
 )]
@@ -91,19 +96,32 @@ pub fn openapi_json() -> String {
 /// Serve it with `into_make_service_with_connect_info::<SocketAddr>()`; without the client address
 /// every caller shares one login rate limit.
 pub fn router(service: Service, auth: Auth, settings: AuthSettings) -> Router {
-    router_with_adapters(service, auth, settings, FetchLimits::default(), &[])
+    router_with_adapters(service, auth, settings, FetchLimits::default(), &[], None)
 }
 
 /// [`router`] plus each enabled API adapter at its mount path. Adapter requests authenticate
-/// with the adapter's own credential, checked against the same user API keys.
+/// with the adapter's own credential, checked against the same user API keys. `listen_port` is
+/// shown on the connection details for clients such as Sonarr.
 pub fn router_with_adapters(
     service: Service,
     auth: Auth,
     settings: AuthSettings,
     fetch: FetchLimits,
     adapters: &[Arc<dyn fangst_providers::ApiAdapter>],
+    listen_port: Option<u16>,
 ) -> Router {
     let state = ApiState {
+        connection: Arc::new(connection::Listening {
+            port: listen_port,
+            adapters: adapters
+                .iter()
+                .map(|adapter| connection::AdapterDto {
+                    id: adapter.info().id,
+                    description: adapter.info().description,
+                    path: adapter.mount_path(),
+                })
+                .collect(),
+        }),
         jobs: adapters::ServiceJobs {
             service: service.clone(),
             fetcher: fetch::Fetcher::new(fetch),
@@ -135,7 +153,16 @@ pub fn router_with_adapters(
                 .delete(reset_category_seeding),
         )
         .route("/api/v1/events", get(events))
-        .route("/api/v1/servers/test", post(test_server))
+        .route("/api/v1/servers/test", post(servers::test_server))
+        .route("/api/v1/connection", get(connection::connection))
+        .route(
+            "/api/v1/servers",
+            get(servers::list_servers).post(servers::add_server),
+        )
+        .route(
+            "/api/v1/servers/{id}",
+            put(servers::update_server).delete(servers::delete_server),
+        )
         .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/auth/password", put(auth::change_password))
         .route_layer(middleware::from_fn_with_state(
@@ -174,7 +201,7 @@ pub(crate) fn error(status: StatusCode, message: impl Into<String>) -> Response 
         .into_response()
 }
 
-fn queue_error(e: &QueueError) -> Response {
+pub(crate) fn queue_error(e: &QueueError) -> Response {
     match e {
         QueueError::NotFound(_) | QueueError::CategoryNotFound(_) => {
             error(StatusCode::NOT_FOUND, e.to_string())
@@ -936,103 +963,4 @@ async fn stream_changes(
             }
         }
     }
-}
-
-/// A usenet server to try. Nothing is saved.
-#[derive(Deserialize, Serialize, ToSchema)]
-pub struct ServerTestRequest {
-    pub host: String,
-    pub port: u16,
-    #[serde(default = "default_true")]
-    pub tls: bool,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    /// How many connections to open at once; use the count you plan to configure.
-    #[serde(default = "default_one")]
-    pub connections: usize,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_one() -> usize {
-    1
-}
-
-#[derive(Deserialize, Serialize, ToSchema, Debug, PartialEq, Eq)]
-pub struct ServerTestResult {
-    pub ok: bool,
-    /// Stable name of what went wrong: `dns`, `refused`, `timeout`, `tls`, `network`,
-    /// `auth_failed`, `auth_required`, `unavailable`, `protocol` or `connection_limit`.
-    pub cause: Option<String>,
-    /// What happened, in words a user can act on. Never contains the password.
-    pub message: String,
-    pub connections_accepted: usize,
-    pub connections_requested: usize,
-}
-
-/// Opening a connection includes DNS, TCP and the TLS handshake; a healthy provider answers well within this.
-const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Upper bound on connections a test may open, so the endpoint can't be used to flood a server.
-const MAX_TEST_CONNECTIONS: usize = 100;
-
-#[utoipa::path(
-    post,
-    path = "/api/v1/servers/test",
-    request_body = ServerTestRequest,
-    description = "Connects with every requested connection at once and logs in. A failed test is still a 200; read `ok` and `cause`.",
-    responses((status = 200, body = ServerTestResult), (status = 400, body = ApiError), (status = 401, body = ApiError))
-)]
-async fn test_server(Json(request): Json<ServerTestRequest>) -> Response {
-    if request.connections == 0 || request.connections > MAX_TEST_CONNECTIONS {
-        return error(
-            StatusCode::BAD_REQUEST,
-            format!("connections must be between 1 and {MAX_TEST_CONNECTIONS}"),
-        );
-    }
-    let tls = if request.tls {
-        match fangst_nntp::native_tls_config() {
-            Ok(tls) => Some(tls),
-            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
-    } else {
-        None
-    };
-    let credentials = request
-        .username
-        .map(|user| (user, request.password.unwrap_or_default()));
-    let config = fangst_nntp::ServerConfig {
-        host: request.host,
-        port: request.port,
-        tls,
-        credentials,
-        max_connections: request.connections,
-        connect_timeout: TEST_TIMEOUT,
-        command_timeout: TEST_TIMEOUT,
-    };
-    let result = match fangst_nntp::check_server(&config).await {
-        Ok(check) => ServerTestResult {
-            ok: true,
-            cause: None,
-            message: format!(
-                "connected and logged in with {} connections",
-                check.connections_accepted
-            ),
-            connections_accepted: check.connections_accepted,
-            connections_requested: check.connections_requested,
-        },
-        Err(e) => ServerTestResult {
-            ok: false,
-            cause: Some(e.cause().to_owned()),
-            message: e.to_string(),
-            connections_accepted: match e {
-                fangst_nntp::CheckError::ConnectionLimit { accepted, .. } => accepted,
-                fangst_nntp::CheckError::Connect(_) => 0,
-            },
-            connections_requested: config.max_connections,
-        },
-    };
-    Json(result).into_response()
 }

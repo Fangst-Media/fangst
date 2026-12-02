@@ -37,7 +37,7 @@ async fn harness() -> Harness {
     auth.bootstrap(KEY).await.unwrap();
     let runner = Runner {
         store,
-        servers: vec![fangst_usenet::Server::primary(Arc::new(
+        servers: fangst_downloads::ServerList::new(vec![fangst_usenet::Server::primary(Arc::new(
             fangst_nntp::Pool::new(fangst_nntp::ServerConfig {
                 host: "127.0.0.1".to_owned(),
                 port: server.addr.port(),
@@ -47,7 +47,7 @@ async fn harness() -> Harness {
                 connect_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
             }),
-        ))],
+        ))]),
         root: dir.path().join("downloads"),
         options: fangst_usenet::Options {
             connections: 2,
@@ -133,6 +133,11 @@ async fn everything_else_needs_the_right_key() {
         ("GET", "/api/v1/jobs/1/timeline"),
         ("GET", "/api/v1/events"),
         ("POST", "/api/v1/servers/test"),
+        ("GET", "/api/v1/servers"),
+        ("POST", "/api/v1/servers"),
+        ("PUT", "/api/v1/servers/1"),
+        ("DELETE", "/api/v1/servers/1"),
+        ("GET", "/api/v1/connection"),
     ] {
         for key in [None, Some("wrong"), Some("test-key-12")] {
             let (status, _) = call(&h, method, uri, key, Body::empty()).await;
@@ -353,6 +358,9 @@ fn every_route_is_in_the_openapi_document() {
         ),
         ("/api/v1/events", &["get"]),
         ("/api/v1/servers/test", &["post"]),
+        ("/api/v1/servers", &["get", "post"]),
+        ("/api/v1/servers/{id}", &["put", "delete"]),
+        ("/api/v1/connection", &["get"]),
         ("/api/v1/auth/login", &["post"]),
         ("/api/v1/auth/logout", &["post"]),
         ("/api/v1/auth/me", &["get"]),
@@ -367,7 +375,7 @@ fn every_route_is_in_the_openapi_document() {
     }
     assert_eq!(
         paths.len(),
-        17,
+        20,
         "a route exists in the document but not in this test"
     );
     assert!(doc["components"]["securitySchemes"]["api_key"].is_object());

@@ -22,6 +22,7 @@ mod notify;
 mod pipeline;
 mod progress;
 mod seeding;
+mod servers;
 mod service;
 mod torrent;
 pub use auth::{
@@ -32,6 +33,10 @@ pub use notify::{Notifications, free_space};
 use progress::Meter;
 pub use progress::Progress;
 pub use seeding::CategorySeeding;
+pub use servers::{
+    ConnectionTimeouts, MAX_SERVER_CONNECTIONS, Password, ServerList, ServerSettings, Servers,
+    StoredServer,
+};
 pub use service::{Change, Service};
 pub use torrent::{TorrentFile, TorrentRunner, TorrentSource, TorrentStatus};
 
@@ -645,7 +650,7 @@ async fn backup(pool: &SqlitePool, path: &Path, pending: i64) -> Result<(), Erro
 pub struct Runner {
     pub store: Store,
     /// Usenet servers in priority order; backfill servers only get what every primary lacks.
-    pub servers: Vec<fangst_usenet::Server>,
+    pub servers: ServerList,
     /// Folder each job gets a subfolder in.
     pub root: PathBuf,
     pub options: fangst_usenet::Options,
@@ -660,18 +665,32 @@ impl Runner {
     /// When the database fails. A job that fails is marked failed and the runner moves on.
     pub async fn run_until_idle(&self) -> Result<(), Error> {
         self.store.requeue_interrupted().await?;
-        while let Some(job) = self.store.next_queued_of(Kind::Usenet).await? {
+        // Without servers a job stays queued, so asking again would hand back the same job.
+        while !self.servers.current().is_empty() {
+            let Some(job) = self.store.next_queued_of(Kind::Usenet).await? else {
+                break;
+            };
             self.run(&job).await?;
         }
         Ok(())
     }
 
     pub(crate) async fn run(&self, job: &Job) -> Result<(), Error> {
+        // Taken once, so a server removed while the job runs can't leave it with none.
+        let servers = self.servers.current();
+        if servers.is_empty() {
+            // Stays queued; the queue waits for a server before trying again.
+            return Ok(());
+        }
         self.store
             .set_status(job.id, Status::Downloading, None)
             .await?;
+        let pinned = Self {
+            servers: ServerList::new(servers.to_vec()),
+            ..self.clone()
+        };
         let running = self.store.start_meter(job.id);
-        let failure = self.download(job, &running.meter).await?;
+        let failure = pinned.download(job, &running.meter).await?;
         running.finish().await?;
         match failure {
             Some(reason) => {
@@ -772,7 +791,7 @@ impl Runner {
             nzb,
             selected,
             out,
-            self.servers.clone(),
+            self.servers.current().to_vec(),
             self.options,
             progress,
             resume,

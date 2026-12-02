@@ -34,6 +34,10 @@ fn start(data_dir: &std::path::Path) -> Daemon {
 }
 
 fn start_with(data_dir: &std::path::Path, extra: &[&str]) -> Daemon {
+    start_with_env(data_dir, extra, &[])
+}
+
+fn start_with_env(data_dir: &std::path::Path, extra: &[&str], env: &[(&str, &str)]) -> Daemon {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fangst-dl"))
         .args([
             "serve",
@@ -44,6 +48,7 @@ fn start_with(data_dir: &std::path::Path, extra: &[&str]) -> Daemon {
         ])
         .args(extra)
         .env("FANGST_API_KEY", KEY)
+        .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -362,4 +367,93 @@ fn manifest_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("run through cargo or nextest"),
     )
+}
+
+fn server_flags(host: &str) -> Vec<&str> {
+    let mut flags = LOCAL_TORRENTS.to_vec();
+    flags.extend([
+        "--host",
+        host,
+        "--port",
+        "119",
+        "--no-tls",
+        "--user",
+        "me",
+        "--password-env",
+        "FANGST_TEST_NNTP_PASSWORD",
+        "--connections",
+        "12",
+    ]);
+    flags
+}
+
+// A placeholder, never a real credential.
+const NNTP_PASSWORD: &str = "placeholder-nntp-password";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_flag_becomes_the_first_stored_server_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("FANGST_TEST_NNTP_PASSWORD", NNTP_PASSWORD)];
+    let first = start_with_env(dir.path(), &server_flags("news.first.invalid"), &env);
+    assert!(
+        first
+            .banner
+            .iter()
+            .any(|l| l.contains("saved --host news.first.invalid as the first usenet server")),
+        "{:?}",
+        first.banner
+    );
+    assert!(
+        first
+            .banner
+            .iter()
+            .any(|l| l == "usenet servers: news.first.invalid"),
+        "{:?}",
+        first.banner
+    );
+    drop(first);
+
+    let second = start_with_env(dir.path(), &server_flags("news.second.invalid"), &env);
+    assert!(
+        second
+            .banner
+            .iter()
+            .any(|l| l.contains("--host is ignored")),
+        "{:?}",
+        second.banner
+    );
+    drop(second);
+
+    let store = fangst_downloads::Store::open(&dir.path().join("downloads.db"))
+        .await
+        .unwrap();
+    let key =
+        fangst_core::secret::MasterKey::load_or_create(&dir.path().join("master.key")).unwrap();
+    let servers = fangst_downloads::Servers::new(&store, std::sync::Arc::new(key));
+    let stored = servers.list().await.unwrap();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    let settings = &stored[0].settings;
+    assert_eq!(settings.host, "news.first.invalid");
+    assert_eq!(settings.port, 119);
+    assert!(!settings.tls);
+    assert_eq!(settings.username.as_deref(), Some("me"));
+    assert_eq!(settings.connections, 12);
+    assert_eq!(
+        servers.password(stored[0].id).await.unwrap().as_deref(),
+        Some(NNTP_PASSWORD)
+    );
+}
+
+#[test]
+fn without_a_server_usenet_jobs_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = start(dir.path());
+    assert!(
+        daemon
+            .banner
+            .iter()
+            .any(|l| l == "no usenet server configured; usenet jobs will wait in the queue"),
+        "{:?}",
+        daemon.banner
+    );
 }

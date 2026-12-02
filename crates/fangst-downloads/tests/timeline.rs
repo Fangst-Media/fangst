@@ -9,8 +9,8 @@ use fangst_nntp::{Pool, ServerConfig};
 fn runner(store: Store, server: &MockServer, root: &std::path::Path) -> Runner {
     Runner {
         store,
-        servers: vec![fangst_usenet::Server::primary(Arc::new(Pool::new(
-            ServerConfig {
+        servers: fangst_downloads::ServerList::new(vec![fangst_usenet::Server::primary(Arc::new(
+            Pool::new(ServerConfig {
                 host: "127.0.0.1".to_owned(),
                 port: server.addr.port(),
                 tls: None,
@@ -18,8 +18,8 @@ fn runner(store: Store, server: &MockServer, root: &std::path::Path) -> Runner {
                 max_connections: 2,
                 connect_timeout: Duration::from_secs(5),
                 command_timeout: Duration::from_secs(5),
-            },
-        )))],
+            }),
+        ))]),
         root: root.to_owned(),
         options: fangst_usenet::Options {
             connections: 2,
@@ -152,15 +152,22 @@ async fn timeline_names_which_server_served_and_missed() {
     .unwrap();
     let backfill = MockServer::start(library, Config::default()).await.unwrap();
     let mut job_runner = runner(store.clone(), &primary, dir.path());
+    let main = job_runner.servers.current()[0].clone();
     let backfill_server = runner(store.clone(), &backfill, dir.path())
         .servers
-        .remove(0);
-    job_runner.servers.push(fangst_usenet::Server {
-        name: "block".to_owned(),
-        backfill: true,
-        ..backfill_server
-    });
-    job_runner.servers[0].name = "main".to_owned();
+        .current()[0]
+        .clone();
+    job_runner.servers = fangst_downloads::ServerList::new(vec![
+        fangst_usenet::Server {
+            name: "main".to_owned(),
+            ..main
+        },
+        fangst_usenet::Server {
+            name: "block".to_owned(),
+            backfill: true,
+            ..backfill_server
+        },
+    ]);
 
     job_runner.run_until_idle().await.unwrap();
 
