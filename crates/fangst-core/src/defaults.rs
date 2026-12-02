@@ -16,6 +16,8 @@ pub struct Defaults {
     pub safety: Safety,
     pub auth: Auth,
     pub report: Report,
+    pub usenet: Usenet,
+    pub http: Http,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -72,11 +74,21 @@ impl Progress {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches, each its own setting.
 pub struct Torrent {
     /// Torrent jobs downloading at once; the rest wait in the queue.
     pub max_active: usize,
     /// TCP port peers connect to.
     pub listen_port: u16,
+    pub enabled: bool,
+    /// 0 means `listen_port`.
+    pub announce_port: u16,
+    pub dht: bool,
+    pub local_discovery: bool,
+    pub upnp: bool,
+    /// Bytes per second across all torrents; 0 means no limit.
+    pub download_limit: u32,
+    pub upload_limit: u32,
     /// Bytes uploaded divided by the torrent's size at which a finished torrent stops seeding.
     /// Left out, there is no ratio limit; TOML has no null.
     #[serde(default)]
@@ -131,6 +143,40 @@ pub struct Report {
     pub max_log_bytes: u64,
 }
 
+/// What a usenet server gets for each setting it leaves out, and the queue's per-job options.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Usenet {
+    pub port: u16,
+    pub tls: bool,
+    pub connections: usize,
+    pub pipeline: usize,
+    pub connect_timeout_secs: u64,
+    pub command_timeout_secs: u64,
+    pub retries: u32,
+}
+
+impl Usenet {
+    #[must_use]
+    pub fn connect_timeout(&self) -> Duration {
+        Duration::from_secs(self.connect_timeout_secs)
+    }
+
+    #[must_use]
+    pub fn command_timeout(&self) -> Duration {
+        Duration::from_secs(self.command_timeout_secs)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Http {
+    pub listen: String,
+    pub secure_cookie: bool,
+    /// Parsed by the daemon, which knows the address types.
+    pub trusted_proxies: Vec<String>,
+}
+
 #[derive(Debug)]
 pub enum Error {
     Toml(toml::de::Error),
@@ -181,15 +227,16 @@ mod tests {
 
     use super::Defaults;
 
-    /// Every section after `[disk]`, which the tests below don't vary.
-    const REST: &str = "[progress]\npublish_interval_ms = 1\nrate_window_secs = 1\npersist_interval_secs = 1\n\
-        [torrent]\nmax_active = 1\nlisten_port = 1\n\
-        [extract]\ndelete_archives = true\n\
-        [safety]\nblocked_extensions = [\"exe\"]\n\
-        [auth]\nsession_lifetime_secs = 1\nsession_idle_secs = 1\nlogin_free_attempts = 1\nlogin_base_delay_secs = 1\nlogin_max_delay_secs = 1\n\
-        login_forget_after_secs = 1\nlogin_max_tracked = 1\naccount_free_attempts = 1\n\
-        account_base_delay_ms = 1\naccount_max_delay_secs = 1\n\
-        [report]\nrecent_jobs = 1\nmax_log_bytes = 1\n";
+    /// The built-in file with `edit` applied, as text.
+    fn builtin_with(edit: impl FnOnce(&mut toml::Table)) -> String {
+        let mut table: toml::Table = toml::from_str(crate::DEFAULTS_TOML).unwrap();
+        edit(&mut table);
+        toml::to_string(&table).unwrap()
+    }
+
+    fn section<'a>(table: &'a mut toml::Table, name: &str) -> &'a mut toml::Table {
+        table.get_mut(name).unwrap().as_table_mut().unwrap()
+    }
 
     #[test]
     fn builtin_defaults_parse() {
@@ -222,28 +269,41 @@ mod tests {
         assert_eq!(defaults.auth.account_max_delay_secs, 30);
         assert_eq!(defaults.report.recent_jobs, 50);
         assert_eq!(defaults.report.max_log_bytes, 10 * 1024 * 1024);
+        assert!(defaults.torrent.enabled && defaults.torrent.dht);
+        assert_eq!(defaults.torrent.download_limit, 0);
+        assert_eq!(defaults.usenet.port, 563);
+        assert_eq!(defaults.usenet.connections, 8);
+        assert_eq!(defaults.usenet.retries, 3);
+        assert_eq!(defaults.http.listen, "127.0.0.1:7740");
+        assert_eq!(defaults.http.trusted_proxies, Vec::<String>::new());
     }
 
     #[test]
     fn missing_value_is_an_error() {
-        let text = format!("[notify]\ntimeout_secs = 1\n[disk]\nmin_free_bytes = 1\n{REST}");
+        let text = builtin_with(|t| {
+            section(t, "disk").remove("check_interval_secs");
+        });
         let err = Defaults::parse(&text).unwrap_err();
         assert!(err.to_string().contains("check_interval_secs"), "{err}");
     }
 
     #[test]
     fn misspelled_key_is_an_error() {
-        let text = format!(
-            "[notify]\ntimeout_sec = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{REST}"
-        );
+        let text = builtin_with(|t| {
+            let notify = section(t, "notify");
+            let value = notify.remove("timeout_secs").unwrap();
+            notify.insert("timeout_sec".into(), value);
+        });
         assert!(Defaults::parse(&text).is_err());
     }
 
     #[test]
     fn seeding_limits_left_out_mean_no_limit() {
-        let text = format!(
-            "[notify]\ntimeout_secs = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{REST}"
-        );
+        let text = builtin_with(|t| {
+            let torrent = section(t, "torrent");
+            torrent.remove("seed_ratio");
+            torrent.remove("seed_time_secs");
+        });
         let torrent = Defaults::parse(&text).unwrap().torrent;
         assert_eq!(torrent.seed_ratio, None);
         assert_eq!(torrent.seed_time(), None);
@@ -251,14 +311,10 @@ mod tests {
 
     #[test]
     fn seed_ratio_must_be_a_number_of_zero_or_more() {
-        for bad in ["-1.0", "nan", "inf"] {
-            let rest = REST.replace(
-                "listen_port = 1\n",
-                &format!("listen_port = 1\nseed_ratio = {bad}\n"),
-            );
-            let text = format!(
-                "[notify]\ntimeout_secs = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{rest}"
-            );
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let text = builtin_with(|t| {
+                section(t, "torrent").insert("seed_ratio".into(), bad.into());
+            });
             let err = Defaults::parse(&text).unwrap_err();
             assert!(err.to_string().contains("seed_ratio"), "{bad}: {err}");
         }
@@ -266,9 +322,11 @@ mod tests {
 
     #[test]
     fn unknown_section_is_ignored() {
-        let text = format!(
-            "[later]\nx = 1\n[notify]\ntimeout_secs = 1\n[disk]\nmin_free_bytes = 1\ncheck_interval_secs = 1\n{REST}"
-        );
-        assert_eq!(Defaults::parse(&text).unwrap().notify.timeout_secs, 1);
+        let text = builtin_with(|t| {
+            let mut later = toml::Table::new();
+            later.insert("x".into(), 1.into());
+            t.insert("later".into(), later.into());
+        });
+        assert_eq!(Defaults::parse(&text).unwrap().notify.timeout_secs, 10);
     }
 }
